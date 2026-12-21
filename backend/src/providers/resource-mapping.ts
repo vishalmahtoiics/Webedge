@@ -195,3 +195,46 @@ export function keysOf(rows: unknown[]): string[] {
   }
   return [...keys].sort();
 }
+
+/**
+ * What a paginated response says about how much there is.
+ *
+ * The provider does not paginate consistently. `/api/vps/v1/virtual-machines`
+ * and `/api/domains/v1/portfolio` answer with a bare array and no wrapper at
+ * all; `/api/hosting/v1/websites` answers
+ * `{ data: [...], meta: { current_page, per_page, total } }` and defaults to 25
+ * per page. Observed on a live account holding 32 websites: one request
+ * returned 25 of them, `meta.total` said 32, and nothing in the rows themselves
+ * indicated that seven were missing.
+ *
+ * A sync that reads one page of that is an inventory with a silent gap — the
+ * worst kind, because it looks complete. So the total is read, and when it
+ * exceeds what was gathered the caller keeps asking.
+ *
+ * Every field is null when the response does not carry it, which is how a bare
+ * array is told apart from a first page. Null means "this response made no
+ * claim about a total", never "there is nothing more".
+ */
+export type PageInfo = {
+  total: number | null;
+  perPage: number | null;
+  currentPage: number | null;
+};
+
+const asCount = (value: unknown): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
+
+export function pageInfoOf(body: unknown): PageInfo {
+  const none: PageInfo = { total: null, perPage: null, currentPage: null };
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return none;
+
+  const meta = (body as Record<string, unknown>).meta;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return none;
+
+  const record = meta as Record<string, unknown>;
+  return {
+    total: asCount(record.total),
+    perPage: asCount(record.per_page ?? record.perPage),
+    currentPage: asCount(record.current_page ?? record.currentPage),
+  };
+}

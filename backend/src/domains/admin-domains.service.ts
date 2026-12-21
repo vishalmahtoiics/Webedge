@@ -133,14 +133,39 @@ export class AdminDomainsService {
       const existing = rows.get(key);
 
       if (existing) {
+        // Two discovered rows can carry the same name. Verified live: a
+        // portfolio lists one domain twice, once as `type: domain` with an
+        // expiry and once as `type: free_domain` with `expires_at: null`, under
+        // two different provider ids. Both are real items, so the sync stores
+        // both; this page shows one row, and which of the two it points at
+        // decides what an assignment copies.
+        //
+        // Assigning reads `expiresAt` off the row it was given and writes it
+        // onto the customer's `Domain`. Pointing at the twin therefore records
+        // a domain that expires next February as having no expiry at all —
+        // chosen, until now, by whichever order the provider happened to list
+        // them in. So the more informative row wins, deliberately.
+        const replacing = existing.discoveredId !== null;
+        const better = !replacing || (resource.expiresAt !== null && existing.expiresAt === null);
+
+        if (better) {
+          existing.discoveredId = resource.id;
+          existing.account = resource.hostingAccount
+            ? { id: resource.hostingAccount.id, name: resource.hostingAccount.accountName }
+            : null;
+        }
+
         existing.origin = 'both';
-        existing.discoveredId = resource.id;
-        existing.account = resource.hostingAccount
-          ? { id: resource.hostingAccount.id, name: resource.hostingAccount.accountName }
-          : null;
-        existing.lastSeenAt = resource.lastSeenAt;
+        // The most recent sighting across every row for this name, so a
+        // duplicate seen later does not make the domain look stale.
+        if (resource.lastSeenAt > (existing.lastSeenAt ?? resource.lastSeenAt)) {
+          existing.lastSeenAt = resource.lastSeenAt;
+        } else {
+          existing.lastSeenAt ??= resource.lastSeenAt;
+        }
         // The provider's status and expiry are the upstream truth, and the
-        // local row may predate the last sync.
+        // local row may predate the last sync. `??` throughout: a null from one
+        // row of a pair must never erase what the other row knew.
         existing.status = resource.status ?? existing.status;
         existing.expiresAt = resource.expiresAt ?? existing.expiresAt;
         continue;

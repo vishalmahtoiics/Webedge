@@ -5,7 +5,7 @@ import { ActivityService } from '../activity/activity.service';
 import { ProviderAccountsService } from './provider-accounts.service';
 import { ProviderRateLimiter } from './rate-limiter.service';
 import { probe } from './hostinger.client';
-import { keysOf, listOf, mapResource } from './resource-mapping';
+import { keysOf, listOf, mapResource, pageInfoOf, type PageInfo } from './resource-mapping';
 import { notFound } from '../common/errors';
 import type { Principal } from '../common/principal';
 
@@ -81,6 +81,14 @@ export type SyncedSource = {
   unresolved: string[];
   /** The payload's own keys, present whenever something went unresolved. */
   payloadKeys?: string[];
+  /**
+   * The provider claimed more records than it served.
+   *
+   * Its own flag rather than something to infer from `detail`, because "this
+   * inventory is short" is a different fact from "this product is not on the
+   * account" and a page that renders both as prose cannot sort them.
+   */
+  truncated?: boolean;
   detail?: string;
 };
 
@@ -176,8 +184,8 @@ export class ProviderSyncService {
     // returns a count and not a body — its job is answering "does this work",
     // and widening it to carry payloads would put provider data on a path that
     // exists to be safe to log.
-    const rows = await this.fetchRows(token, source.path);
-    if (rows === null) {
+    const fetched = await this.fetchRows(token, source.path);
+    if (fetched === null) {
       return {
         area: source.area,
         kind: source.kind,
@@ -191,6 +199,8 @@ export class ProviderSyncService {
         detail: 'The provider answered, but nothing list-shaped was found in the response.',
       };
     }
+
+    const { rows, total, truncated } = fetched;
 
     let stored = 0;
     let skipped = 0;
@@ -266,13 +276,92 @@ export class ProviderSyncService {
       // rows alone does not catch.
       payloadKeys:
         unnamed > 0 || skipped > 0 || unresolved.length > 0 ? keysOf(rows) : undefined,
+      // Said out loud, because the alternative is an inventory that is short
+      // and looks complete. The count the provider claimed is named next to
+      // the count we actually have, so the gap is a number somebody can act
+      // on rather than an absence nobody notices.
+      truncated: truncated || undefined,
+      detail: truncated
+        ? `The provider reported ${total} records but served ${rows.length}. ` +
+          'The rest could not be read, so this inventory is incomplete. Re-run the sync.'
+        : undefined,
     };
   }
 
-  /** The raw list. Separate from `probe` so the safe path stays payload-free. */
-  private async fetchRows(token: string, path: string): Promise<unknown[] | null> {
+  /**
+   * The raw list, every page of it.
+   *
+   * Separate from `probe` so the safe path stays payload-free.
+   *
+   * Paginated because the provider paginates and does not say so in the rows.
+   * `/api/hosting/v1/websites` answers 25 records with
+   * `meta: { total: 32 }` beside them; a single request stored 25 websites and
+   * reported success, and the seven that were missing were visible nowhere.
+   * An inventory with a silent gap is worse than one that fails, because
+   * nothing sends anyone to look.
+   *
+   * Products that answer with a bare array carry no `meta`, so they make one
+   * request and stop — a null total is "no claim was made", never "there is
+   * nothing more".
+   *
+   * `truncated` is the honest outcome when the provider promised more than it
+   * delivered: a page that failed, or one that came back empty while the total
+   * still said there was more. It is reported rather than retried forever, and
+   * never rounded down to a smaller inventory that looks whole.
+   */
+  private async fetchRows(
+    token: string,
+    path: string,
+  ): Promise<{ rows: unknown[]; total: number | null; truncated: boolean } | null> {
+    const first = await this.fetchPage(token, path, 1);
+    if (first === null) return null;
+
+    const rows = [...first.rows];
+    const total = first.page.total;
+
+    // Nothing claimed, or everything already here.
+    if (total === null || rows.length >= total) {
+      return { rows, total, truncated: false };
+    }
+
+    // Bounded. A provider that keeps reporting a total it will not serve must
+    // not turn a sync into an endless loop, and 50 pages of the largest page
+    // size this API offers is far past any real account.
+    const MAX_PAGES = 50;
+    for (let page = (first.page.currentPage ?? 1) + 1; page <= MAX_PAGES; page += 1) {
+      const next = await this.fetchPage(token, path, page);
+
+      // A failed page is a gap we know about. Keep what we have and say so,
+      // rather than discarding a partial inventory or presenting it as whole.
+      if (next === null) return { rows, total, truncated: true };
+
+      // An empty page while the total still says there is more means the two
+      // disagree. Believe the rows, report the disagreement.
+      if (next.rows.length === 0) return { rows, total, truncated: rows.length < total };
+
+      rows.push(...next.rows);
+      if (rows.length >= total) return { rows, total, truncated: false };
+    }
+
+    return { rows, total, truncated: rows.length < total };
+  }
+
+  /** One page. Null when the response could not be read at all. */
+  private async fetchPage(
+    token: string,
+    path: string,
+    page: number,
+  ): Promise<{ rows: unknown[]; page: PageInfo } | null> {
+    // Page one is requested without the parameter so that an endpoint which
+    // does not paginate is called exactly as it always was.
+    const url = new URL(`https://developers.hostinger.com${path}`);
+    if (page > 1) {
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('per_page', '100');
+    }
+
     try {
-      const response = await fetch(`https://developers.hostinger.com${path}`, {
+      const response = await fetch(url, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -282,7 +371,11 @@ export class ProviderSyncService {
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) return null;
-      return listOf(await response.json());
+
+      const body = await response.json();
+      const rows = listOf(body);
+      if (rows === null) return null;
+      return { rows, page: pageInfoOf(body) };
     } catch (error) {
       // Never the raw message: a fetch rejection can quote the request, and the
       // request carries the Authorization header.
