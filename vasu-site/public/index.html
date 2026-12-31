@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vasu, your own voice assistant</title>
+<meta name="description" content="A voice assistant for Android tablets and phones that talks in Hindi, English or both at once.">
+<meta name="theme-color" content="#050a12">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<script type="module" src="orb.js"></script>
+</head>
+<body class="vasu">
+<div class="v-site">
+  <header class="v-top">
+    <a href="/" class="v-name">Vasu</a>
+    <nav aria-label="Main">
+      <a href="#say">What to say</a>
+      <a href="#android">Android app</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="v-hero">
+      <canvas class="v-orb" aria-hidden="true"></canvas>
+      <div>
+        <h1>Vasu, your own voice assistant</h1>
+        <p>Talk in Hindi, English or both at once. Vasu answers out loud, remembers what you tell it, and can work your Android tablet and phone.</p>
+        <p>It’s being set up here now. Talking in the browser and the Android download will open on this page.</p>
+        <p class="v-actions">
+          <a class="v-button" href="#say">See what you can say</a>
+        </p>
+      </div>
+    </section>
+
+    <section id="say" class="v-say">
+      <h2>Say it the way you’d say it to a friend</h2>
+      <ul>
+        <li><strong>“Aaj bahut thak gaya yaar”</strong><span>Just talk. It answers out loud, in the language you used.</span></li>
+        <li><strong>“Play Arijit Singh on YouTube”</strong><span>Plays it on Android. In a browser, opens the results.</span></li>
+        <li><strong>“Remember my sister’s birthday is 12 March”</strong><span>Keeps it for next time, on every device.</span></li>
+        <li><strong>“Open YouTube on my tablet”</strong><span>Ask from another device, and it happens on the tablet.</span></li>
+        <li><strong>“Tell Ravi I’ll be ten minutes late”</strong><span>Writes the WhatsApp message and shows it to you first.</span></li>
+        <li><strong>“What are my latest notifications?”</strong><span>Sums them up, and reads one out if you ask.</span></li>
+      </ul>
+    </section>
+
+    <section class="v-shot">
+      <div>
+        <h2>It asks before it acts</h2>
+        <p>Calls, messages and taps inside other apps wait for your yes. You see the exact words before they go, and you can answer by voice.</p>
+        <p>Cut in whenever you like. Start talking and Vasu stops to listen.</p>
+      </div>
+      <figure>
+        <img src="app-approval.webp" width="1600" height="1000" loading="lazy" alt="The tablet app asking to approve a WhatsApp message to Ravi, with Approve and Don’t buttons">
+        <figcaption>The tablet app, with a sample conversation</figcaption>
+      </figure>
+    </section>
+
+    <section class="v-shot v-near">
+      <div>
+        <h2>Sitting in, only when invited</h2>
+        <p>On the Android app, Vasu can follow a conversation in the room and join in when someone says its name. Afterwards you get a summary.</p>
+        <p>It starts only when you switch it on and confirm that everyone agreed. A red banner stays up the whole time, and you can pause, stop or delete it.</p>
+      </div>
+      <figure>
+        <img src="app-nearby.webp" width="1600" height="1000" loading="lazy" alt="The tablet app showing a live transcript with two speakers under a red banner that says Listening to this conversation">
+        <figcaption>Nearby mode, with a sample conversation</figcaption>
+      </figure>
+    </section>
+
+    <section id="android" class="v-android">
+      <img src="app-phone.webp" width="720" height="1561" loading="lazy" alt="The phone app while Vasu is speaking">
+      <div>
+        <h2>For your tablet or phone</h2>
+        <p class="v-soon">The Android app isn’t ready to download yet. It will appear here.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="v-foot"><span>Vasu</span></footer>
+</div>
+</body>
+</html>
