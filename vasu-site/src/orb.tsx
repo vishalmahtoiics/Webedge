@@ -55,7 +55,9 @@ export function Orb({ mood, level, className }: { mood: OrbMood; level?: () => n
 
       const scale = Math.min(2, window.devicePixelRatio || 1);
       const size = element.clientWidth;
-      if (element.width !== Math.round(size * scale)) element.width = element.height = Math.round(size * scale);
+      const pixels = Math.round(size * scale);
+      // Both, because a new canvas is 300 by 150: one of them can be right already.
+      if (element.width !== pixels || element.height !== pixels) element.width = element.height = pixels;
       context.setTransform(scale, 0, 0, scale, 0, 0);
       context.clearRect(0, 0, size, size);
       const c = size / 2;
