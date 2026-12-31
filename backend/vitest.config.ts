@@ -1,6 +1,36 @@
-import { defineConfig } from 'vitest/config';
+import ts from 'typescript';
+import { defineConfig, type Plugin } from 'vitest/config';
+
+/**
+ * Compiles decorated classes with TypeScript itself.
+ *
+ * Nest reads constructor types from metadata that only `emitDecoratorMetadata`
+ * writes, and esbuild, which Vitest uses, does not implement it. Without this
+ * the app starts with every injected dependency undefined: enough to walk the
+ * router, but the first real request fails, and a class that also uses
+ * `@Inject` hangs startup without an error.
+ */
+const decoratorMetadata = (): Plugin => ({
+  name: 'decorator-metadata',
+  enforce: 'pre',
+  transform(code, id) {
+    if (!id.endsWith('.ts') || id.includes('node_modules') || !/^\s*@[A-Z]\w*\(/m.test(code)) return null;
+    const { outputText, sourceMapText } = ts.transpileModule(code, {
+      fileName: id,
+      compilerOptions: {
+        module: ts.ModuleKind.ESNext,
+        target: ts.ScriptTarget.ES2023,
+        experimentalDecorators: true,
+        emitDecoratorMetadata: true,
+        sourceMap: true,
+      },
+    });
+    return { code: outputText, map: sourceMapText };
+  },
+});
 
 export default defineConfig({
+  plugins: [decoratorMetadata()],
   test: {
     globals: false,
     environment: 'node',

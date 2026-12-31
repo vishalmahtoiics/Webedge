@@ -136,6 +136,12 @@ export const PERMISSIONS: PermissionDefinition[] = [
     'admin.support.assign': 'Assign support tickets',
     'admin.support.close': 'Close or reopen support tickets',
   }),
+  ...admin('assistant', {
+    // The only key a paired device's session ever holds. See DeviceTokenService.
+    'admin.assistant.use': 'Use the AI assistant from a paired device',
+    'admin.assistant': 'Configure the AI assistant, its personalities and devices',
+    'admin.assistant.credentials': 'Add and replace the API keys the AI assistant uses',
+  }),
   ...admin('billing', {
     'admin.billing.refund': 'Issue a refund',
   }),
@@ -154,7 +160,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     (p) =>
       p.realm === Realm.ADMIN &&
       // An operational admin manages the business but not the keys to it.
-      !['admin.permissions', 'admin.providers.credentials', 'admin.impersonate'].includes(p.key),
+      ![
+        'admin.permissions',
+        'admin.providers.credentials',
+        'admin.assistant.credentials',
+        'admin.impersonate',
+      ].includes(p.key),
   ).map((p) => p.key),
 
   SUPPORT_STAFF: [

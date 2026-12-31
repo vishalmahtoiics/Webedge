@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { AuthenticatedRequest } from '../principal';
 import { IS_PUBLIC } from '../decorators/auth.decorators';
 import { TokenService } from '../../auth/token.service';
+import { DeviceTokenService } from '../../auth/device-token.service';
 import { unauthenticated } from '../errors';
 
 @Injectable()
@@ -10,6 +11,7 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly tokens: TokenService,
+    private readonly deviceTokens: DeviceTokenService,
   ) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
@@ -27,7 +29,11 @@ export class JwtAuthGuard implements CanActivate {
 
     if (!raw) throw unauthenticated();
 
-    req.principal = await this.tokens.verifyAccessToken(raw);
+    // A device's principal holds one permission, so it needs no special casing
+    // past this point: PermissionsGuard refuses it everywhere else.
+    req.principal = DeviceTokenService.isDeviceToken(raw)
+      ? await this.deviceTokens.verify(raw)
+      : await this.tokens.verifyAccessToken(raw);
     return true;
   }
 }
