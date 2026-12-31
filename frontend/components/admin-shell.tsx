@@ -10,7 +10,6 @@ const NAV = [
   { href: '/admin/plans', label: 'Plans' },
   { href: '/admin/billing', label: 'Billing' },
   { href: '/admin/renewals', label: 'Renewals' },
-  { href: '/admin/assistant', label: 'AI Assistant' },
   { href: '/admin/activity', label: 'Activity' },
 ];
 
