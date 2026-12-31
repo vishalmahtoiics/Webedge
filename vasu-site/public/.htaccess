@@ -1,0 +1,26 @@
+Options -Indexes
+DirectoryIndex index.php index.html
+AddType application/vnd.android.package-archive .apk
+# The host puts its own welcome page here when the subdomain is made.
+RedirectMatch 404 ^/default\.php$
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+    RewriteRule ^(?!\.well-known/) https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+    RewriteRule ^api/ api.php [L]
+</IfModule>
+<IfModule mod_headers.c>
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), geolocation=(), microphone=(self)"
+    Header always set Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    Header always set Cache-Control "no-cache"
+    <FilesMatch "\.(webp|woff2)$">
+        Header always set Cache-Control "public, max-age=2592000"
+    </FilesMatch>
+</IfModule>
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
