@@ -1,5 +1,6 @@
 import { CANNOT, browserTask, opened, waiting, type BrowserTask } from './browser-tools';
-import { BrowserListener, StreamListener, type Listener } from './listener';
+import * as api from './api';
+import { Listener } from './listener';
 import { Speaker } from './speaker';
 import type { ActionNote, Device, DeviceConfig, Incoming, SavedMessage } from './types';
 import { isBargeIn, isEcho, isStop, spokenAnswer } from './words';
@@ -14,7 +15,7 @@ export type ChatMessage = {
   links: BrowserTask[];
 };
 
-export type Connection = 'connecting' | 'online' | 'offline' | 'elsewhere' | 'signedOut';
+export type Connection = 'connecting' | 'online' | 'offline' | 'signedOut';
 
 export type State = {
   connection: Connection;
@@ -34,27 +35,28 @@ export type State = {
 };
 
 type Turn = { id: string; speak: boolean };
-export type Api = {
-  isSignedOut(): Promise<boolean>;
-  readConversation(id: string): Promise<{ ok: true; messages: SavedMessage[] } | { ok: false; message: string }>;
-};
-
-const LIVE_PATH = '/api/v1/assistant/live';
+/** Changes made on other devices are looked for this often, while the page is in view. */
+const POLL_MS = 20_000;
 /** How long after falling silent the recognizer may still report the echo. */
 const ECHO_MS = 1500;
-/** Microphone audio waiting to be sent past this is dropped, not queued. */
-const MAX_BUFFERED = 256 * 1024;
-
-/** One browser's side of the conversation: the connection, the voice, the chat. */
+/**
+ * One browser's side of the conversation: the connection, the voice, the chat.
+ *
+ * There is no lasting connection, because the shared hosting has none to give.
+ * A message is a request whose answer streams back; what other devices did is
+ * fetched every so often.
+ */
 export class VasuSession {
   private state: State;
   private readonly listeners = new Set<() => void>();
-  private socket: WebSocket | null = null;
-  private attempts = 0;
-  private retry: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+  private failures = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private cursor: string | null = null;
+  private looks = 0;
   private listener: Listener | null = null;
-  private streaming = false;
-  private streamStartedAt = 0;
+  /** Requests whose answer is still coming, for the reply being generated. */
+  private streams = 0;
   /** The reply being generated. */
   private turn: Turn | null = null;
   /** The reply that can still be interrupted: it may play on after it is done. */
@@ -63,13 +65,14 @@ export class VasuSession {
   private interruptedAt = -Infinity;
   private readonly speaker: Speaker;
 
-  constructor(config: DeviceConfig, private readonly api: Api) {
+  constructor(config: DeviceConfig) {
     this.state = {
-      connection: 'connecting', config, devices: [], conversationId: null, messages: [], voice: 'off',
+      connection: 'online', config, devices: [], conversationId: null, messages: [], voice: 'off',
       thinking: false, speaking: false, hearing: '', confirm: null, notice: null, historyVersion: 0,
     };
     this.speaker = new Speaker(
       () => this.state.config.persona,
+      (text) => (this.state.config.textToSpeech === 'cloud' ? api.speech(text) : Promise.resolve(null)),
       () => {
         if (!this.speaker.speaking) this.quietAt = performance.now();
         this.set({ speaking: this.speaker.speaking });
@@ -95,90 +98,101 @@ export class VasuSession {
 
   open(): void {
     window.addEventListener('online', this.reconnectNow);
-    this.connect();
+    document.addEventListener('visibilitychange', this.whenVisible);
+    void this.send({ type: 'hello', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+    void this.sync();
   }
 
   close(): void {
+    this.closed = true;
     window.removeEventListener('online', this.reconnectNow);
-    if (this.retry) clearTimeout(this.retry);
+    document.removeEventListener('visibilitychange', this.whenVisible);
+    if (this.timer) clearTimeout(this.timer);
     this.stopVoice();
     this.speaker.close();
-    const socket = this.socket;
-    this.socket = null;
-    socket?.close();
   }
 
   readonly reconnectNow = () => {
-    if (this.state.connection === 'online' || this.state.connection === 'signedOut') return;
-    this.attempts = 0;
-    this.connect();
+    this.failures = 0;
+    void this.sync();
   };
 
-  private connect(): void {
-    if (this.retry) clearTimeout(this.retry);
-    this.retry = null;
-    const previous = this.socket;
-    this.socket = null;
-    previous?.close();
+  private readonly whenVisible = () => {
+    if (!document.hidden) this.reconnectNow();
+  };
 
-    this.set({ connection: 'connecting' });
-    const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${LIVE_PATH}`);
-    socket.binaryType = 'arraybuffer';
-    this.socket = socket;
-    let opened = false;
-    socket.onopen = () => (opened = true);
-    socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
-      if (this.socket !== socket) return;
-      if (typeof data === 'string') this.receive(JSON.parse(data) as Incoming);
-      else this.speaker.audio(data);
-    };
-    socket.onclose = ({ code, reason }) => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      void this.lost(code, reason, opened);
-    };
+  /** Fetches what happened elsewhere, and finds out whether the panel answers. */
+  private async sync(): Promise<void> {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.closed || this.state.connection === 'signedOut') return;
+    const look = ++this.looks;
+    const result = await api.poll(this.cursor);
+    // A later look asked from the same point, so its answer has all of this one.
+    if (this.closed || this.looks !== look) return;
+    if (result.ok) {
+      this.cursor = result.data.cursor;
+      this.failures = 0;
+      const back = this.state.connection === 'offline';
+      this.set({ connection: 'online' });
+      for (const event of result.data.events) this.receive(event);
+      if (back && this.state.conversationId && !this.turn) void this.openConversation(this.state.conversationId);
+    } else if (this.refused(result)) {
+      return;
+    }
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const delay = this.failures === 0 ? POLL_MS : Math.min(15_000, 1000 * 2 ** this.failures) * (0.8 + Math.random() * 0.4);
+    // Each request takes a process on a host that many sites share.
+    if (!document.hidden) this.timer = setTimeout(() => void this.sync(), delay);
   }
 
-  private async lost(code: number, reason: string, opened: boolean): Promise<void> {
-    const unanswered = this.turn !== null;
-    this.turn = null;
-    this.streaming = false;
-    this.set({
-      thinking: false, confirm: null, hearing: '', messages: this.state.messages.filter((m) => m.id || m.text || m.role === 'USER'),
-      ...(unanswered ? { notice: 'The connection dropped before the reply was finished.' } : {}),
+  /** Notes a failed request. True when it means this browser is signed out. */
+  private refused(problem: api.Failed): boolean {
+    if (problem.code === 'UNAUTHENTICATED') {
+      this.set({ connection: 'signedOut' });
+      this.stopVoice();
+      return true;
+    }
+    if (problem.code === 'OFFLINE' || problem.code === 'UNAVAILABLE') {
+      this.failures++;
+      this.set({ connection: 'offline' });
+    }
+    return false;
+  }
+
+  private async send(message: Record<string, unknown>): Promise<api.Result<null>> {
+    const result = await api.live(message, (line) => {
+      if (!this.closed) this.receive(line);
     });
-    // The server keeps one connection per device: the newest tab has it now.
-    // Taking it back unasked would have two tabs fighting over it for ever.
-    if (reason === 'replaced') {
-      this.stopVoice();
-      return this.set({ connection: 'elsewhere' });
-    }
-    // A refused connection looks the same to a page as a failed one.
-    if (code === 4401 || (!opened && (await this.api.isSignedOut().catch(() => false)))) {
-      this.stopVoice();
-      return this.set({ connection: 'signedOut' });
-    }
-    if (this.socket) return; // reconnected while asking
-    this.set({ connection: 'offline' });
-    const delay = Math.min(15_000, 1000 * 2 ** this.attempts++) * (0.8 + Math.random() * 0.4);
-    this.retry = setTimeout(() => this.connect(), delay);
+    if (!result.ok && !this.closed) this.refused(result);
+    return result;
   }
 
-  private send(message: Record<string, unknown>): boolean {
-    if (this.socket?.readyState !== WebSocket.OPEN) return false;
-    this.socket.send(JSON.stringify(message));
-    return true;
+  /** Sends something the current reply is waiting for, and sees that reply through. */
+  private async advance(message: Record<string, unknown>): Promise<void> {
+    const { turn } = this;
+    this.streams++;
+    const result = await this.send(message);
+    // Another reply has taken over, and counts its own.
+    if (this.closed || this.turn !== turn) return;
+    this.streams--;
+    // A question to the person leaves the reply open with nothing on its way.
+    if (!turn || (result.ok && (this.streams > 0 || this.state.confirm))) return;
+    this.failed(turn.id, result.ok ? 'The connection dropped before the reply was finished.' : result.message);
+    if (this.state.connection === 'offline') void this.sync();
+  }
+
+  private failed(turnId: string, notice: string): void {
+    this.turn = null;
+    this.set({
+      thinking: false, confirm: null, notice,
+      messages: this.state.messages.filter((m) => m.key !== `${turnId}:ASSISTANT` || m.text || m.links.length > 0),
+    });
   }
 
   private receive(message: Incoming): void {
     switch (message.type) {
-      case 'ready':
-        this.attempts = 0;
-        this.set({ connection: 'online', config: message.config });
-        this.send({ type: 'hello', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-        if (this.state.conversationId) void this.openConversation(this.state.conversationId);
-        if (this.listener instanceof StreamListener) this.startStream();
-        return;
       case 'config':
         return this.set({ config: message.config });
       case 'devices':
@@ -194,10 +208,6 @@ export class VasuSession {
         return this.finished(message);
       case 'speak':
         return this.speaker.say(message.turnId, message.index, message.text);
-      case 'audio.begin':
-        return this.speaker.audioBegin(message.turnId, message.index, message.text);
-      case 'audio.end':
-        return;
 
       case 'confirm.request':
         return this.set({ confirm: { callId: message.callId, summary: message.summary } });
@@ -206,23 +216,6 @@ export class VasuSession {
         return;
       case 'tool.call':
         return this.runTool(message);
-
-      case 'heard.partial':
-        return this.heardPartial(message.text);
-      case 'heard.final':
-        return this.heardFinal(message.text);
-      case 'listen.started':
-        this.streaming = this.listener instanceof StreamListener;
-        if (this.streaming) this.set({ voice: 'on' });
-        return;
-      case 'listen.stopped':
-        this.streaming = false;
-        if (!(this.listener instanceof StreamListener)) return;
-        // Closed without a fault, such as after a long silence: carry on, but
-        // not in a loop with a service that keeps hanging up.
-        if (message.problem === null && performance.now() - this.streamStartedAt > 5000) return this.startStream();
-        this.stopVoice();
-        return this.set({ notice: message.problem ?? 'The voice service stopped listening.' });
 
       case 'message.saved':
         return this.saved(message.message);
@@ -235,16 +228,8 @@ export class VasuSession {
       case 'notice':
         return this.set({ notice: message.message });
       case 'error':
-        this.set({ notice: message.message });
-        if (message.turnId && message.turnId === this.turn?.id) {
-          this.turn = null;
-          this.set({ thinking: false, messages: this.state.messages.filter((m) => m.key !== `${message.turnId}:ASSISTANT` || m.text) });
-        } else if (!message.turnId && this.state.voice === 'starting') {
-          this.stopVoice();
-        }
-        return;
-      case 'closing':
-        return;
+        if (message.turnId && message.turnId === this.turn?.id) return this.failed(message.turnId, message.message);
+        return this.set({ notice: message.message });
     }
   }
 
@@ -256,17 +241,17 @@ export class VasuSession {
     if (this.turn || this.speaker.speaking) this.interrupt();
 
     // Typing in the middle of a spoken conversation does not end it.
-    const turn: Turn = { id: uuid(), speak: this.listener !== null };
-    const sent = this.send({
-      type: 'user.message', turnId: turn.id, conversationId: this.state.conversationId, text: words, mode, speak: turn.speak,
-    });
-    if (!sent) return false;
+    const turn: Turn = { id: crypto.randomUUID(), speak: this.listener !== null };
     this.turn = turn;
     this.lastTurn = turn;
     this.speaker.begin(turn.id);
     this.set({
       thinking: true, hearing: '', notice: null,
       messages: [...this.state.messages, blank(`${turn.id}:USER`, 'USER', words), blank(`${turn.id}:ASSISTANT`, 'ASSISTANT', '')],
+    });
+    this.streams = 0;
+    void this.advance({
+      type: 'user.message', turnId: turn.id, conversationId: this.state.conversationId, text: words, mode, speak: turn.speak,
     });
     return true;
   }
@@ -276,7 +261,7 @@ export class VasuSession {
     const turn = this.turn ?? this.lastTurn;
     const heard = this.speaker.stop();
     this.interruptedAt = performance.now();
-    if (turn) this.send({ type: 'turn.cancel', turnId: turn.id, ...(turn.speak ? { heard } : {}) });
+    if (turn) void this.send({ type: 'turn.cancel', turnId: turn.id, ...(turn.speak ? { heard } : {}) });
     this.turn = null;
     this.lastTurn = null;
     this.set({ thinking: false, confirm: null });
@@ -284,8 +269,9 @@ export class VasuSession {
 
   answer(approved: boolean): void {
     if (!this.state.confirm) return;
-    this.send({ type: 'confirm.result', callId: this.state.confirm.callId, approved });
+    const { callId } = this.state.confirm;
     this.set({ confirm: null, hearing: '' });
+    void this.advance({ type: 'confirm.result', callId, approved });
   }
 
   newConversation(): void {
@@ -298,11 +284,11 @@ export class VasuSession {
       this.newConversation();
       this.set({ conversationId: id });
     }
-    const result = await this.api.readConversation(id).catch(() => ({ ok: false as const, message: "That conversation couldn't be opened." }));
+    const result = await api.readConversation(id);
     // They may have moved on, or started talking, while it loaded.
     if (this.state.conversationId !== id || this.turn) return;
     if (!result.ok) return this.set({ notice: result.message });
-    this.set({ messages: result.messages.map(fromSaved) });
+    this.set({ messages: result.data.messages.map(fromSaved) });
   }
 
   dismissNotice(): void {
@@ -313,6 +299,8 @@ export class VasuSession {
     if (this.turn?.id === done.turnId) {
       this.turn = null;
       this.set({ thinking: false });
+      // What it did along the way, and anything new, comes from here.
+      void this.sync();
     }
     const key = `${done.turnId}:ASSISTANT`;
     if (!done.messageId) return this.set({ messages: this.state.messages.filter((m) => m.key !== key || m.links.length > 0) });
@@ -358,9 +346,12 @@ export class VasuSession {
   // ── Tools ──
 
   private runTool(call: Extract<Incoming, { type: 'tool.call' }>): void {
-    const reply = (ok: boolean, result: string) => this.send({ type: 'tool.result', callId: call.callId, ok, result });
+    const reply = (ok: boolean, result: string) => {
+      const answer = { type: 'tool.result', callId: call.callId, ok, result };
+      void (call.requestedBy ? this.send(answer) : this.advance(answer));
+    };
     const task = browserTask(call.name, call.args);
-    if (!task) return void reply(false, CANNOT);
+    if (!task) return reply(false, CANNOT);
 
     // `noopener` would make this return null either way, and hide a refusal.
     const tab = window.open(task.url, '_blank');
@@ -370,7 +361,7 @@ export class VasuSession {
     if (key) this.edit(key, (m) => ({ ...m, links: [...m.links, task] }));
     else {
       this.set({
-        messages: [...this.state.messages, { ...blank(uuid(), 'ASSISTANT', `From ${call.requestedBy ?? 'another device'}`), links: [task] }],
+        messages: [...this.state.messages, { ...blank(crypto.randomUUID(), 'ASSISTANT', `From ${call.requestedBy ?? 'another device'}`), links: [task] }],
       });
     }
     reply(true, tab ? opened(task.label) : waiting(task.label));
@@ -383,20 +374,14 @@ export class VasuSession {
     this.speaker.unlock();
     this.set({ voice: 'starting', notice: null, hearing: '' });
 
-    const cloud = this.state.config.speechToText === 'cloud';
-    const listener: Listener = cloud
-      ? new StreamListener((audio) => {
-          const socket = this.socket;
-          if (this.streaming && socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_BUFFERED) socket.send(audio);
-        })
-      : new BrowserListener(this.state.config.language, {
-          partial: (text) => this.heardPartial(text),
-          final: (text) => this.heardFinal(text),
-          failed: (problem) => {
-            this.stopVoice();
-            this.set({ notice: problem });
-          },
-        });
+    const listener = new Listener(this.state.config.language, {
+      partial: (text) => this.heardPartial(text),
+      final: (text) => this.heardFinal(text),
+      failed: (problem) => {
+        this.stopVoice();
+        this.set({ notice: problem });
+      },
+    });
     this.listener = listener;
     try {
       await listener.start();
@@ -406,23 +391,15 @@ export class VasuSession {
       return this.set({ notice: error instanceof Error ? error.message : 'The microphone could not be opened.' });
     }
     if (this.listener !== listener) return;
-    if (cloud) this.startStream();
-    else this.set({ voice: 'on' });
+    this.set({ voice: 'on' });
   }
 
   stopVoice(): void {
     const listener = this.listener;
     this.listener = null;
-    this.streaming = false;
     listener?.stop();
-    if (listener instanceof StreamListener) this.send({ type: 'listen.stop' });
     if (this.speaker.speaking || (this.turn?.speak && listener)) this.interrupt();
     this.set({ voice: 'off', hearing: '' });
-  }
-
-  private startStream(): void {
-    this.streamStartedAt = performance.now();
-    this.send({ type: 'listen.start' });
   }
 
   private get mayBeEcho(): boolean {
@@ -455,12 +432,3 @@ export class VasuSession {
 
 const blank = (key: string, role: ChatMessage['role'], text: string): ChatMessage => ({ key, id: null, role, text, actions: [], links: [] });
 const fromSaved = (m: SavedMessage): ChatMessage => ({ key: m.id, id: m.id, role: m.role, text: m.content, actions: m.actions ?? [], links: [] });
-
-/** `crypto.randomUUID` is missing on a page served over plain HTTP. */
-function uuid(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}

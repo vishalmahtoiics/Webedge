@@ -1,75 +1,5 @@
-/** Hearing the person, by the panel's cloud service or by the browser itself. */
-export interface Listener {
-  /** Resolves once the microphone is open. Rejects with words to show. */
-  start(): Promise<void>;
-  stop(): void;
-  /** How loud it is now, 0 to 1. */
-  level(): number;
-}
-
 const MIC_REFUSED = 'The microphone is blocked. Allow it for this site in your browser, then try again.';
 const NO_MIC = 'No microphone was found.';
-
-const micProblem = (error: unknown) =>
-  new Error(error instanceof DOMException && error.name === 'NotFoundError' ? NO_MIC : MIC_REFUSED);
-
-/** Sends microphone audio up the live connection, for the server to transcribe. */
-export class StreamListener implements Listener {
-  private context: AudioContext | null = null;
-  private stream: MediaStream | null = null;
-  private stopped = false;
-  private loudness = 0;
-
-  constructor(private readonly send: (audio: ArrayBuffer) => void) {}
-
-  async start(): Promise<void> {
-    // Browsers only hand out the microphone over HTTPS.
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Voice needs a secure (https) address.');
-    try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-    } catch (error) {
-      throw micProblem(error);
-    }
-    // They may have pressed stop while the browser was asking.
-    if (this.stopped) return this.release();
-
-    const context = new AudioContext();
-    this.context = context;
-    await context.audioWorklet.addModule('/vasu/mic-worklet.js');
-    if (this.stopped) return this.release();
-
-    const worklet = new AudioWorkletNode(context, 'vasu-mic', { numberOfOutputs: 0 });
-    worklet.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (this.stopped) return;
-      let sum = 0;
-      const samples = new Int16Array(data);
-      for (const s of samples) sum += s * s;
-      this.loudness = Math.min(1, Math.sqrt(sum / samples.length) / 6000);
-      this.send(data);
-    };
-    context.createMediaStreamSource(this.stream).connect(worklet);
-    await context.resume();
-  }
-
-  stop(): void {
-    this.stopped = true;
-    this.release();
-  }
-
-  level(): number {
-    return this.loudness;
-  }
-
-  private release(): void {
-    // Stopping the tracks is what turns off the browser's recording indicator.
-    for (const track of this.stream?.getTracks() ?? []) track.stop();
-    this.stream = null;
-    void this.context?.close().catch(() => undefined);
-    this.context = null;
-  }
-}
 
 type Recognition = {
   lang: string;
@@ -97,8 +27,8 @@ const PROBLEMS: Record<string, string> = {
   'language-not-supported': "This browser can't listen in the language set in the panel.",
 };
 
-/** The browser's own recognizer. Chrome, Edge and Safari have one. */
-export class BrowserListener implements Listener {
+/** Hears the person with the browser's own recognizer. Chrome, Edge and Safari have one. */
+export class Listener {
   private recognition: Recognition | null = null;
   private stopped = false;
   private heardAt = 0;
@@ -108,11 +38,12 @@ export class BrowserListener implements Listener {
     private readonly events: { partial(text: string): void; final(text: string): void; failed(problem: string): void },
   ) {}
 
+  /** Resolves once the microphone is open. Rejects with words to show. */
   start(): Promise<void> {
     const Recognizer = recognitionClass();
     if (!Recognizer) {
       return Promise.reject(
-        new Error("This browser can't recognize speech. Use Chrome, Edge or Safari, or turn on cloud listening in the panel."),
+        new Error("This browser can't recognize speech. Use Chrome, Edge or Safari."),
       );
     }
     return new Promise((resolve, reject) => {

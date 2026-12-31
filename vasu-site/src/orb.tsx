@@ -1,5 +1,3 @@
-'use client';
-
 import { useEffect, useRef } from 'react';
 
 export type OrbMood = 'idle' | 'listening' | 'thinking' | 'speaking';

@@ -4,6 +4,9 @@ html { background: #050a12; color-scheme: dark; -webkit-text-size-adjust: 100%; 
 img, canvas { display: block; max-width: 100%; }
 ul { list-style: none; }
 a { text-decoration: none; }
+button, input, textarea { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+button:disabled { cursor: default; }
 /* The assistant's own site. Its look is the Android app's, not the panel's. */
 .vasu {
   --bg: #050a12;
@@ -30,8 +33,17 @@ a { text-decoration: none; }
   border: 1px solid transparent; border-radius: 24px; background: var(--teal); color: #04211d; font-weight: 500; text-align: center;
 }
 .vasu .v-button:hover { background: #5ee3d1; }
+.vasu .v-button:disabled { opacity: 0.55; }
 .vasu .v-button.v-quiet { background: transparent; border-color: #3a4866; color: var(--ink); }
 .vasu .v-button.v-quiet:hover { background: var(--raised); }
+.vasu .v-link { min-height: 44px; color: var(--teal); font-weight: 500; text-align: left; }
+.vasu .v-link:disabled { opacity: 0.5; }
+.vasu .v-danger, .vasu .v-error { color: #ff9a90; }
+.vasu input, .vasu textarea {
+  width: 100%; min-height: 48px; padding: 11px 18px; border: 1px solid #3a4866; border-radius: 24px;
+  background: transparent; color: var(--ink); font-size: 16px;
+}
+.vasu input::placeholder, .vasu textarea::placeholder { color: var(--soft); }
 
 /* ── The public page ── */
 .v-site { overflow-x: clip; }
@@ -91,6 +103,99 @@ a { text-decoration: none; }
   .v-android { grid-template-columns: minmax(0, 1fr); }
   .v-android img { order: 1; width: 230px; margin-inline: auto; }
   .v-top nav { gap: 18px; font-size: 16px; }
+}
+
+/* ── Sign-in ── */
+.v-signin { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 100dvh; padding: 24px 20px; text-align: center; }
+.v-signin .v-orb { width: 200px; }
+.v-signin h1 { font-size: 34px; }
+.v-signin p { max-width: 40ch; color: var(--soft); }
+.vasu .v-signin .v-error { color: #ff9a90; }
+.v-signin form { display: flex; flex-direction: column; gap: 6px; width: min(100%, 340px); margin-block: 12px; text-align: left; }
+.v-signin label { padding-left: 18px; font-size: 15px; }
+.v-signin input { margin-bottom: 8px; }
+.v-signin form .v-button { margin-top: 8px; }
+
+/* ── Talking ── */
+.v-app { display: grid; grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr); height: 100dvh; }
+.v-app > nav { display: flex; flex-direction: column; justify-content: center; gap: 28px; }
+.v-app > nav button { display: flex; flex-direction: column; align-items: center; gap: 4px; color: var(--soft); font-size: 14px; font-weight: 500; }
+.v-app > nav span { padding: 4px 20px; border-radius: 20px; }
+.v-app > nav [aria-current] { color: var(--teal); }
+.v-app > nav [aria-current] span { background: var(--raised); }
+
+.v-stage { display: flex; flex-direction: column; align-items: center; gap: 14px; min-height: 0; padding: 14px 24px 28px; overflow-y: auto; }
+.v-stage header { display: flex; justify-content: space-between; gap: 16px; width: 100%; color: var(--soft); font-size: 15px; }
+.v-dot::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 9px; border-radius: 50%; background: #ffb870; }
+.v-dot[data-on='true']::before { background: var(--teal); }
+.v-stage .v-orb { flex: 0 1 auto; width: min(100%, 56dvh); margin-block: auto; }
+/* Room for a question without pushing the microphone off the screen. */
+.v-stage:has(.v-confirm, .v-notice) .v-orb { width: min(100%, 38dvh); }
+.v-status { min-height: 92px; text-align: center; }
+.v-status h1 { font-size: 36px; }
+.v-status p { max-width: 38ch; margin-top: 6px; color: var(--soft); overflow-wrap: anywhere; }
+.v-status p[data-live='true'] { color: var(--ink); }
+.v-mic { display: grid; flex: none; place-items: center; width: 92px; height: 92px; border: 2px solid var(--teal); border-radius: 50%; background: var(--teal); color: #04211d; }
+.v-mic svg { width: 36px; height: 36px; }
+.v-mic:disabled { opacity: 0.35; }
+.v-mic[data-on='true'] { background: var(--raised); color: var(--teal); }
+.v-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; width: min(100%, 520px); padding: 18px 22px; border: 1px solid #28786f; border-radius: 22px; background: var(--raised); }
+.v-confirm p { width: 100%; font-weight: 500; overflow-wrap: anywhere; }
+.v-confirm span { color: var(--soft); font-size: 15px; }
+.v-notice { display: flex; align-items: center; gap: 16px; padding: 6px 8px 6px 18px; border-radius: 22px; background: #33221a; color: #ffd9b8; font-size: 15px; }
+.v-notice button { min-height: 44px; padding-inline: 12px; font-weight: 500; }
+
+.v-panel { display: flex; flex-direction: column; min-height: 0; margin: 14px 14px 14px 0; border-radius: 26px; background: var(--panel); }
+.v-panel-head { display: flex; justify-content: flex-end; padding: 6px 22px 0; }
+.v-messages { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; padding: 18px 26px; overflow-y: auto; }
+.v-messages > :first-child { margin-top: auto; }
+.v-messages p { overflow-wrap: anywhere; white-space: pre-wrap; }
+.v-mine { align-self: flex-end; max-width: 82%; padding: 9px 18px; border-radius: 22px 22px 6px 22px; background: var(--raised); }
+.v-theirs { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 88%; }
+.v-messages .v-action { color: var(--soft); font-size: 15px; }
+.v-action::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 9px; border-radius: 50%; background: var(--teal); }
+.v-action:not([data-outcome='done'])::before { background: #ffb870; }
+.v-messages .v-try { display: flex; flex-direction: column; align-items: flex-start; margin-block: auto; }
+.v-try p { color: var(--soft); }
+.v-dots { display: flex; gap: 6px; padding-block: 9px; }
+.v-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--soft); animation: v-dot 1.2s infinite; }
+.v-dots i:nth-child(2) { animation-delay: 0.15s; }
+.v-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes v-dot { 0%, 60%, 100% { opacity: 0.3; } 30% { opacity: 1; } }
+.v-compose { display: flex; align-items: flex-end; gap: 8px; padding: 0 14px 14px 18px; }
+.v-compose textarea { max-height: 180px; border-radius: 26px; resize: none; field-sizing: content; }
+.v-compose button { display: grid; flex: none; place-items: center; width: 48px; height: 48px; color: var(--teal); }
+.v-compose button:disabled { color: #5d6a82; }
+
+.v-page { min-height: 0; padding: 24px 26px; overflow-y: auto; }
+.v-page h2 { margin-block: 32px 12px; font-size: 26px; }
+.v-page h2:first-child { margin-top: 0; }
+.v-page > p { margin-block: 12px; color: #c3cddc; }
+.v-page li { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); }
+.v-page input + ul { margin-top: 12px; }
+.v-page li:first-child { border-top: 0; }
+.v-row { display: flex; flex: 1; flex-direction: column; padding-block: 11px; text-align: left; }
+.v-row strong { overflow: hidden; font-weight: 500; text-overflow: ellipsis; }
+.v-row span { color: var(--soft); font-size: 15px; }
+.v-row[aria-pressed='true'] strong, .v-row[aria-current] strong { color: var(--teal); }
+.v-row[aria-pressed='true'] strong::after { content: ' (chosen)'; font-weight: 400; }
+.v-icon { display: grid; place-items: center; width: 44px; height: 44px; color: var(--soft); }
+.v-icon:hover { color: #ff9a90; }
+
+@media (max-width: 860px) {
+  .v-app { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .v-app > nav { flex-direction: row; justify-content: space-around; order: 3; gap: 0; padding: 8px 0 max(8px, env(safe-area-inset-bottom)); background: var(--panel); }
+  .v-app:not([data-view='talk']) .v-stage { display: none; }
+  .v-app:not([data-view='talk']) .v-panel { grid-row: 1 / 3; }
+  .v-stage { gap: 8px; padding: 12px 18px 10px; overflow: visible; }
+  .v-stage .v-orb, .v-stage:has(.v-confirm, .v-notice) .v-orb { width: min(56vw, 24dvh); margin-block: -6px; }
+  .v-stage:has(.v-confirm) .v-orb { width: 14dvh; }
+  .v-status { min-height: 0; }
+  .v-status h1 { font-size: 27px; }
+  .v-status p { margin-top: 2px; font-size: 16px; }
+  .v-mic { width: 72px; height: 72px; }
+  .v-panel { margin: 0; border-radius: 0; background: transparent; }
+  .v-messages { padding: 8px 18px 14px; }
 }
 
 .v-hero p + p:not(.v-actions) { margin-top: 14px; }

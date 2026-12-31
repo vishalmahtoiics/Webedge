@@ -1,15 +1,9 @@
-'use client';
-
-import Link from 'next/link';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import {
-  choosePersona, deleteConversation, isSignedOut, listConversations, readConversation, signOut,
-} from '@/app/vasu/talk/actions';
-import { formatRelative } from '@/lib/format';
-import { VasuSession, type ChatMessage, type State } from '@/lib/vasu/session';
-import type { ConversationRow, DeviceConfig } from '@/lib/vasu/types';
+import { choosePersona, deleteConversation, listConversations, signOut, type Result } from './api';
 import { DeleteIcon, HistoryIcon, MicIcon, SendIcon, SettingsIcon, StopIcon } from './icons';
 import { Orb, type OrbMood } from './orb';
+import { VasuSession, type ChatMessage, type State } from './session';
+import type { ConversationRow, DeviceConfig } from './types';
 
 type View = 'talk' | 'history' | 'settings';
 const VIEWS = [
@@ -20,7 +14,7 @@ const VIEWS = [
 const TRY = ['Hey, what are you doing?', 'Aaj dinner mein kya banau?', 'Play Arijit Singh on YouTube'];
 
 export function Talk({ initial }: { initial: DeviceConfig }) {
-  const [session] = useState(() => new VasuSession(initial, { isSignedOut, readConversation }));
+  const [session] = useState(() => new VasuSession(initial));
   const state = useSyncExternalStore(session.subscribe, session.snapshot, session.snapshot);
   const [view, setView] = useState<View>('talk');
 
@@ -54,7 +48,6 @@ const CONNECTION: Record<State['connection'], string> = {
   connecting: 'Connecting…',
   online: 'WebEdge connected',
   offline: 'Reconnecting…',
-  elsewhere: 'Open in another tab',
   signedOut: 'Signed out',
 };
 
@@ -66,7 +59,6 @@ function Stage({ session, state }: { session: VasuSession; state: State }) {
 
   const [title, detail] =
     connection === 'signedOut' ? ['Signed out', 'This browser was removed from your devices.']
-    : connection === 'elsewhere' ? ['Open in another tab', 'The conversation is in your newest tab.']
     : !config.enabled ? ['Switched off', `${config.assistantName} is switched off in the panel.`]
     : !config.ready ? ['Not ready yet', 'Add an AI key in the panel, under AI Assistant.']
     : state.hearing ? ['Listening', state.hearing]
@@ -105,8 +97,6 @@ function Stage({ session, state }: { session: VasuSession; state: State }) {
 
       {connection === 'signedOut' ? (
         <button type="button" className="v-button" onClick={() => location.reload()}>Sign in again</button>
-      ) : connection === 'elsewhere' ? (
-        <button type="button" className="v-button" onClick={session.reconnectNow}>Use it here</button>
       ) : (
         <button
           type="button" className="v-mic" data-on={on} aria-label={on ? 'Stop talking' : 'Start talking'}
@@ -197,9 +187,9 @@ function History({ version, current, open }: { version: number; current: string 
   useEffect(() => {
     let stale = false;
     const timer = setTimeout(async () => {
-      const result = await listConversations(search.trim()).catch(() => ({ ok: false as const, message: "Your conversations couldn't be loaded." }));
+      const result = await listConversations(search.trim());
       if (stale) return;
-      if (result.ok) setItems(result.items);
+      if (result.ok) setItems(result.data.items);
       setProblem(result.ok ? null : result.message);
     }, 250);
     return () => {
@@ -246,9 +236,10 @@ function History({ version, current, open }: { version: number; current: string 
 function Settings({ state }: { state: State }) {
   const { config, devices } = state;
   const [problem, setProblem] = useState<string | null>(null);
-  const act = async (action: Promise<{ ok: true } | { ok: false; message: string } | undefined>) => {
+  const act = async (action: Promise<Result<unknown>>, then?: () => void) => {
     const result = await action;
-    setProblem(result && !result.ok ? result.message : null);
+    setProblem(result.ok ? null : result.message);
+    if (result.ok) then?.();
   };
 
   return (
@@ -277,12 +268,22 @@ function Settings({ state }: { state: State }) {
       </ul>
       <h2>Voice and privacy</h2>
       <p>
-        {config.speechToText === 'cloud'
-          ? 'While the microphone is on, your voice goes to WebEdge and its speech service to be written down. The audio is not stored; the text is, in your history.'
-          : 'While the microphone is on, your browser writes down what you say. Some browsers, Chrome included, use their maker’s online service for this. The text is kept in your history.'}
+        While the microphone is on, your browser writes down what you say. Some browsers, Chrome included, use their
+        maker’s online service for this. The text is kept in your history.
       </p>
-      <p><Link href="/vasu">About the assistant and the Android app</Link></p>
-      <button type="button" className="v-button v-quiet" onClick={() => void act(signOut())}>Sign out of this browser</button>
+      <p><a href="/">About the assistant and the Android app</a></p>
+      <button type="button" className="v-button v-quiet" onClick={() => void act(signOut(), () => location.assign('/'))}>Sign out of this browser</button>
     </div>
   );
+}
+
+function formatRelative(iso: string): string {
+  const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.round(hours / 24);
+  if (days <= 7) return `${days} day${days === 1 ? '' : 's'} ago`;
+  return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 }
