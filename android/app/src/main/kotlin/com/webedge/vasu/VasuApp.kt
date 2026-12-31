@@ -19,7 +19,7 @@ import com.webedge.vasu.data.Api
 import com.webedge.vasu.data.DeviceInfo
 import com.webedge.vasu.data.KeystoreVault
 import com.webedge.vasu.data.Link
-import com.webedge.vasu.data.LiveSocket
+import com.webedge.vasu.data.LiveHttp
 import com.webedge.vasu.data.Vault
 import com.webedge.vasu.device.AndroidActions
 import com.webedge.vasu.device.accessList
@@ -45,7 +45,7 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
     val vault: Vault by lazy { KeystoreVault(this) }
     val api by lazy { Api(http) }
 
-    private lateinit var socket: LiveSocket
+    private lateinit var connection: LiveHttp
     lateinit var session: Session
         private set
 
@@ -64,14 +64,14 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
             recognizer = DeviceRecognizer(this),
             microphone = Microphone::frames,
             actions = AndroidActions(this) { visible },
-            live = { events -> LiveSocket(http, scope, events).also { socket = it } },
+            live = { events -> LiveHttp(http, scope, events).also { connection = it } },
         )
         vault.load()?.let(session::attach)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    scope.launch { socket.retryNow() }
+                    scope.launch { connection.retryNow() }
                 }
             },
         )

@@ -23,6 +23,10 @@ DNS, files, databases and email through WebEdge and never encounter the underlyi
   account, Razorpay, or mail infrastructure.
 - **Stack:** NestJS + Prisma + PostgreSQL (backend), Next.js (frontend), Redis + BullMQ (queues).
 
+`android/` is the Vasu voice assistant app. It does not use this backend: it talks to the PHP panel
+(`WebEdgeHostingPHP`), because that is what runs on the owner's shared hosting. See `docs/assistant.md`.
+Its tests need no device: `cd android && ./gradlew :app:testDebugUnitTest`.
+
 ## Installing it
 
 `npm run install:wizard` in `backend/` runs the first-run setup wizard: environment checks, database

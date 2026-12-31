@@ -40,7 +40,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun PairScreen(prefill: PairingLink?, notice: String?, pair: suspend (server: String, code: String, name: String) -> Unit) {
-    var server by rememberSaveable { mutableStateOf("") }
+    var server by rememberSaveable { mutableStateOf(HOME) }
     var code by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf(Build.MODEL.orEmpty()) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -103,3 +103,6 @@ fun PairScreen(prefill: PairingLink?, notice: String?, pair: suspend (server: St
         }
     }
 }
+
+/** The owner's own panel, so that only the code has to be typed. */
+private const val HOME = "webedgesolution.in"

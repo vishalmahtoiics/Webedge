@@ -1,5 +1,6 @@
 package com.webedge.vasu.ui
 
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.webedge.vasu.Phase
 import kotlin.math.PI
@@ -44,7 +46,11 @@ fun Orb(phase: Phase, level: () -> Float, modifier: Modifier = Modifier, recordi
     val now by rememberUpdatedState(phase)
     var time by remember { mutableFloatStateOf(0f) }
     var loud by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
+    val resolver = LocalContext.current.contentResolver
+    // "Remove animations" in Android's accessibility settings; the colour still changes.
+    val still = remember { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    LaunchedEffect(still) {
+        if (still) return@LaunchedEffect
         var last = 0L
         while (true) withFrameNanos { t ->
             val dt = if (last == 0L) 0f else ((t - last) / 1e9f).coerceAtMost(0.1f)
