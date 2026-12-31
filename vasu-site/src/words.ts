@@ -7,12 +7,31 @@
  */
 const normalize = (text: string) => text.toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 
+const isHindi = (word: string) => /\p{Script=Devanagari}/u.test(word);
+const CONSONANTS: Record<string, string> = {
+  क: 'k', ख: 'k', ग: 'g', घ: 'g', ङ: 'n', च: 'c', छ: 'c', ज: 'j', झ: 'j', ञ: 'n', ट: 't', ठ: 't', ड: 'd', ढ: 'd', ण: 'n',
+  त: 't', थ: 't', द: 'd', ध: 'd', न: 'n', प: 'p', फ: 'f', ब: 'b', भ: 'b', म: 'm', य: 'y', र: 'r', ल: 'l', व: 'v',
+  श: 's', ष: 's', स: 's', ह: 'h', 'ं': 'n', 'ँ': 'n',
+};
+
+/**
+ * A word's consonants, alike for "kaise" and "कैसे". Vasu's replies are written
+ * in Devanagari, while a recognizer may write the same words in Latin letters.
+ */
+function sound(word: string): string {
+  const latin = isHindi(word)
+    ? [...word.normalize('NFD')].map((c) => CONSONANTS[c] ?? '').join('')
+    : word.replace(/ph/g, 'f').replace(/w/g, 'v').replace(/z/g, 'j').replace(/q/g, 'k').replace(/x/g, 'ks').replace(/(?<=[a-z])h/g, (_, at: number) => (/[aeiou]/.test(word[at - 1]!) && /[aeiou]/.test(word[at + 1] ?? '') ? 'h' : '')).replace(/[aeiou]/g, '');
+  return latin.replace(/(.)\1+/g, '$1') || 'a';
+}
+
 /** Most of what was heard is in what is being said. */
 export function isEcho(heard: string, spoken: string): boolean {
   const words = normalize(heard);
   if (words.length === 0) return true;
   const said = new Set(normalize(spoken));
-  return words.filter((w) => said.has(w)).length / words.length >= 0.7;
+  const sounds = new Set([...said].map((w) => `${isHindi(w)} ${sound(w)}`));
+  return words.filter((w) => said.has(w) || sounds.has(`${!isHindi(w)} ${sound(w)}`)).length / words.length >= 0.7;
 }
 
 /** How recognizers write "Vasu", in either script. */

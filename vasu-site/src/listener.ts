@@ -1,6 +1,10 @@
 export const MIC_REFUSED = 'The microphone is blocked. Allow it for this site in your browser, then try again.';
 export const NO_MIC = 'No microphone was found.';
 
+/** Someone in India with an English browser speaks Indian English, with Hindi in it. */
+const spokenLanguage = () =>
+  /^en/i.test(navigator.language) && /Kolkata|Calcutta/.test(Intl.DateTimeFormat().resolvedOptions().timeZone) ? 'en-IN' : navigator.language;
+
 /**
  * Whether it may keep listening for its name. Not on phones and tablets: their
  * recognizers stop at every silence, and Android's beeps each time it starts.
@@ -62,7 +66,7 @@ export class Listener {
       let started = false;
       let problem: string | null = null;
 
-      recognition.lang = this.language ?? navigator.language;
+      recognition.lang = this.language ?? spokenLanguage();
       // On Android, continuous results repeat everything said so far.
       recognition.continuous = !/Android/i.test(navigator.userAgent);
       recognition.interimResults = true;

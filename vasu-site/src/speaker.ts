@@ -149,13 +149,7 @@ export class Speaker {
 
   private sayWithBrowser({ index, text }: Sentence, done: () => void): void {
     if (!('speechSynthesis' in window)) return done();
-    const persona = this.persona();
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voice = pickVoice(text, persona?.voiceGender ?? 'NEUTRAL');
-    if (voice) utterance.voice = voice;
-    utterance.lang = voice?.lang ?? (/\p{Script=Devanagari}/u.test(text) ? 'hi-IN' : 'en-IN');
-    utterance.rate = persona?.speed ?? 1;
-    utterance.pitch = persona?.pitch ?? 1;
+    const utterance = utteranceOf(text, this.persona());
     utterance.onstart = () => {
       if (this.current?.index === index) this.heard = index;
     };
@@ -172,27 +166,60 @@ export class Speaker {
   }
 }
 
+export type Script = 'hi' | 'en';
+const LANGUAGES = { hi: ['hi'], en: ['en-IN', 'en'] };
+const SAMPLE = { hi: 'नमस्ते, मैं वासु हूँ। बताओ, आज क्या करना है?', en: 'Hi, I am Vasu. What shall we do today?' };
+const chosenKey = (script: Script) => `vasu.voice.${script}`;
+const scriptOf = (text: string): Script => (/\p{Script=Devanagari}/u.test(text) ? 'hi' : 'en');
+
 const FEMALE = /female|woman|swara|neerja|heera|kalpana|lekha|veena|samantha|zira|aria|jenny|sonia|google (हिन्दी|uk english female|us english)/i;
 const MALE = /\bmale|\bman\b|madhur|prabhat|ravi|hemant|rishi|daniel|david|guy|ryan|google uk english male/i;
-
 /** Edge's online voices sound like a person. Most installed ones do not. */
 const NATURAL = [/natural|online|neural|premium|enhanced/i, /google/i];
 
-/** The best-sounding voice of the right gender. The browser does not say a voice's gender, so its name has to. */
-function pickVoice(text: string, gender: string): SpeechSynthesisVoice | null {
-  const isMale = (v: SpeechSynthesisVoice) => MALE.test(v.name) && !/female|woman/i.test(v.name);
-  const fits = (v: SpeechSynthesisVoice) => (gender === 'MALE' ? isMale(v) : gender === 'FEMALE' ? FEMALE.test(v.name) && !isMale(v) : true);
-  const quality = (v: SpeechSynthesisVoice) => {
-    const rank = NATURAL.findIndex((name) => name.test(v.name));
-    return rank < 0 ? NATURAL.length : rank;
-  };
-  const voices = window.speechSynthesis.getVoices();
-  const languages = /\p{Script=Devanagari}/u.test(text) ? ['hi'] : ['en-IN', 'en'];
-  for (const wanted of [fits, () => true]) {
-    for (const language of languages) {
-      const found = voices.filter((v) => v.lang.replace('_', '-').startsWith(language) && wanted(v)).sort((a, b) => quality(a) - quality(b));
-      if (found[0]) return found[0];
-    }
-  }
-  return null;
+const isMale = (v: SpeechSynthesisVoice) => MALE.test(v.name) && !/female|woman/i.test(v.name);
+/** The browser does not say a voice's gender, so its name has to. */
+const fits = (v: SpeechSynthesisVoice, gender: string) =>
+  gender === 'MALE' ? isMale(v) : gender === 'FEMALE' ? FEMALE.test(v.name) && !isMale(v) : true;
+const quality = (v: SpeechSynthesisVoice) => {
+  const rank = NATURAL.findIndex((name) => name.test(v.name));
+  return rank < 0 ? NATURAL.length : rank;
+};
+
+/** This browser's voices for a script, the best choice first. */
+export function voicesFor(script: Script, gender: string): Array<{ voice: SpeechSynthesisVoice; fits: boolean }> {
+  if (!('speechSynthesis' in window)) return [];
+  const language = (v: SpeechSynthesisVoice) => LANGUAGES[script].findIndex((l) => v.lang.replace('_', '-').startsWith(l));
+  return window.speechSynthesis
+    .getVoices()
+    .filter((v) => language(v) >= 0)
+    .map((voice) => ({ voice, fits: fits(voice, gender) }))
+    .sort((a, b) => Number(b.fits) - Number(a.fits) || language(a.voice) - language(b.voice) || quality(a.voice) - quality(b.voice));
+}
+
+/** The one they picked in Settings, if this browser still has it, or the best. */
+export function voiceFor(script: Script, gender: string): SpeechSynthesisVoice | null {
+  const voices = voicesFor(script, gender);
+  const chosen = localStorage.getItem(chosenKey(script));
+  return (voices.find((v) => v.voice.voiceURI === chosen) ?? voices[0])?.voice ?? null;
+}
+
+export function chooseVoice(script: Script, voiceURI: string): void {
+  localStorage.setItem(chosenKey(script), voiceURI);
+}
+
+export function playSample(script: Script, persona: DeviceConfig['persona']): void {
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(utteranceOf(SAMPLE[script], persona));
+}
+
+function utteranceOf(text: string, persona: DeviceConfig['persona']): SpeechSynthesisUtterance {
+  const script = scriptOf(text);
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voice = voiceFor(script, persona?.voiceGender ?? 'NEUTRAL');
+  if (voice) utterance.voice = voice;
+  utterance.lang = voice?.lang ?? (script === 'hi' ? 'hi-IN' : 'en-IN');
+  utterance.rate = persona?.speed ?? 1;
+  utterance.pitch = persona?.pitch ?? 1;
+  return utterance;
 }

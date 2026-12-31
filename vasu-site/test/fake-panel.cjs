@@ -1,6 +1,6 @@
 // Fake panel: the agreed API, scripted answers.
 const http=require('http');let events=[],turn=null,n=0,removed=false,down=false;const log=[];
-const cfg={enabled:true,ready:true,assistantName:'Vasu',ownerName:'Meera Rao',preferredName:null,language:'en-IN',speechToText:'device',textToSpeech:'device',persona:{id:'p1',name:'Friend',voiceGender:'FEMALE',speed:1,pitch:1},personas:[{id:'p1',name:'Friend',description:'Warm',voiceGender:'FEMALE'},{id:'p2',name:'Coach',description:'Brisk',voiceGender:'MALE'}]};
+const cfg={enabled:true,ready:true,assistantName:'Vasu',ownerName:'Meera Rao',preferredName:null,language:'en-IN',speechToText:'device',textToSpeech:'device',persona:{id:'p1',name:'Friend',voiceGender:'MALE',speed:1,pitch:1},personas:[{id:'p1',name:'Friend',description:'Warm',voiceGender:'FEMALE'},{id:'p2',name:'Coach',description:'Brisk',voiceGender:'MALE'}]};
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 const saved=(role,content,actions=null)=>{const m={id:'m'+ ++n,conversationId:'c1',role,content,interrupted:false,actions,createdAt:new Date().toISOString()};msgs.push(m);events.push({type:'message.saved',message:m});return m.id};const msgs=[];
 http.createServer(async(q,s)=>{let b='';for await(const c of q)b+=c;const u=new URL(q.url,'http://x');const p=u.pathname.replace('/api/assistant','');const body=b?JSON.parse(b):null;

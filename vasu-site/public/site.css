@@ -39,7 +39,7 @@ button:disabled { cursor: default; }
 .vasu .v-link { min-height: 44px; color: var(--teal); font-weight: 500; text-align: left; }
 .vasu .v-link:disabled { opacity: 0.5; }
 .vasu .v-danger, .vasu .v-error { color: #ff9a90; }
-.vasu input, .vasu textarea {
+.vasu input, .vasu textarea, .vasu select {
   width: 100%; min-height: 48px; padding: 11px 18px; border: 1px solid #3a4866; border-radius: 24px;
   background: transparent; color: var(--ink); font-size: 16px;
 }
@@ -203,3 +203,7 @@ button:disabled { cursor: default; }
 .v-check { display: flex; align-items: flex-start; gap: 14px; margin-block: 12px; color: var(--soft); font-size: 15px; cursor: pointer; }
 .vasu .v-check input { flex: none; width: 22px; min-height: 22px; height: 22px; margin-top: 3px; padding: 0; accent-color: var(--teal); }
 .v-check strong { display: block; color: var(--ink); font-size: 17px; font-weight: 500; }
+.v-voice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 16px; margin-block: 12px; }
+.v-voice label, .v-voice p { grid-column: 1 / -1; }
+.v-voice p { color: var(--soft); font-size: 15px; }
+.vasu select option { background: var(--panel); }

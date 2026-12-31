@@ -3,6 +3,7 @@ import { choosePersona, deleteConversation, listConversations, signOut, type Res
 import { DeleteIcon, HistoryIcon, MicIcon, SendIcon, SettingsIcon, StopIcon } from './icons';
 import { Orb, type OrbMood } from './orb';
 import { VasuSession, type ChatMessage, type State } from './session';
+import { chooseVoice, playSample, voiceFor, voicesFor, type Script } from './speaker';
 import type { ConversationRow, DeviceConfig } from './types';
 
 type View = 'talk' | 'history' | 'settings';
@@ -261,6 +262,7 @@ function Settings({ session, state }: { session: VasuSession; state: State }) {
           </li>
         ))}
       </ul>
+      {config.textToSpeech === 'device' ? <Voices persona={config.persona} /> : null}
       <h2>Your devices</h2>
       <ul>
         {devices.map((d) => (
@@ -289,6 +291,48 @@ function Settings({ session, state }: { session: VasuSession; state: State }) {
       <p><a href="/">About the assistant and the Android app</a></p>
       <button type="button" className="v-button v-quiet" onClick={() => void act(signOut(), () => location.assign('/'))}>Sign out of this browser</button>
     </div>
+  );
+}
+
+const SCRIPTS: ReadonlyArray<readonly [Script, string]> = [['hi', 'Hindi'], ['en', 'English']];
+
+/** Picks among the browser's own voices. Kept in this browser, because each has its own set. */
+function Voices({ persona }: { persona: DeviceConfig['persona'] }) {
+  const [, redraw] = useState(0);
+  const gender = persona?.voiceGender ?? 'NEUTRAL';
+  useEffect(() => {
+    if (!('speechSynthesis' in window)) return;
+    // The list is empty at first, and arrives with this.
+    const changed = () => redraw((n) => n + 1);
+    window.speechSynthesis.addEventListener?.('voiceschanged', changed);
+    return () => window.speechSynthesis.removeEventListener?.('voiceschanged', changed);
+  }, []);
+
+  return (
+    <>
+      <h2>Voice in this browser</h2>
+      {SCRIPTS.map(([script, name]) => {
+        const voices = voicesFor(script, gender);
+        if (voices.length === 0) return <p key={script}>This browser has no {name} voice. Microsoft Edge has good ones, free.</p>;
+        return (
+          <div key={script} className="v-voice">
+            <label htmlFor={`voice-${script}`}>{name}</label>
+            <select
+              id={`voice-${script}`} value={voiceFor(script, gender)?.voiceURI}
+              onChange={(e) => {
+                chooseVoice(script, e.target.value);
+                redraw((n) => n + 1);
+                playSample(script, persona);
+              }}
+            >
+              {voices.map(({ voice }) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name}</option>)}
+            </select>
+            <button type="button" className="v-link" onClick={() => playSample(script, persona)}>Play sample</button>
+            {gender === 'MALE' && !voices[0]!.fits ? <p>No male {name} voice was found here. Microsoft Edge has a good one, free.</p> : null}
+          </div>
+        );
+      })}
+    </>
   );
 }
 
