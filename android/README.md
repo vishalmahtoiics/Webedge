@@ -25,7 +25,8 @@ Keep that key. Android installs an update only if it is signed with the same one
 |---|---|
 | `Session.kt` | The conversation: whose turn it is, interruption, approval, nearby mode |
 | `data/` | The panel's protocol, the live connection (`LiveHttp.kt`), cloud listening (`Ear.kt`), the encrypted token |
-| `voice/` | Microphone, recognizer, playback, and the rules for "was that meant for me" |
+| `voice/` | Microphone, the wake word, recognizer, playback, and the rules for "was that meant for me" |
+| `wake/` | How the wake word's model was trained, and how well it does |
 | `device/` | Everything it does on the device. `Matching.kt` holds the decisions, without Android |
 | `ui/` | Screens |
 | `ListeningService.kt` | Keeps the microphone working behind other apps, and says so |

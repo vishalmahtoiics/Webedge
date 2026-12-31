@@ -26,15 +26,15 @@ object Microphone {
     const val FRAME_MS = 40
 
     /**
-     * 16 kHz mono with the device's echo cancellation on, for as long as it is
-     * collected. The caller holds the microphone permission.
+     * 16 kHz mono for as long as it is collected. The usual source is the one
+     * with echo cancellation. The caller holds the microphone permission.
      */
     @SuppressLint("MissingPermission")
-    fun frames(): Flow<MicFrame> = flow {
+    fun frames(source: Int = MediaRecorder.AudioSource.VOICE_COMMUNICATION): Flow<MicFrame> = flow {
         val frame = RATE * FRAME_MS / 1000
         val least = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION, RATE, AudioFormat.CHANNEL_IN_MONO,
+            source, RATE, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, maxOf(least, frame * 2 * 4),
         )
         val effects = mutableListOf<android.media.audiofx.AudioEffect>()

@@ -3,10 +3,12 @@ package com.webedge.vasu
 import com.webedge.vasu.voice.SpeechGate
 import com.webedge.vasu.voice.isEcho
 import com.webedge.vasu.voice.isInterruption
+import com.webedge.vasu.voice.isMale
 import com.webedge.vasu.voice.isStop
 import com.webedge.vasu.voice.loudness
 import com.webedge.vasu.voice.mentions
 import com.webedge.vasu.voice.spokenAnswer
+import com.webedge.vasu.voice.wakes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -36,6 +38,10 @@ class WordsTest {
         assertTrue(isInterruption("actually tell me about Mumbai", spoken))
         assertTrue(isInterruption("stop", "I will not stop until you say so"))
         assertFalse(isInterruption("uh", spoken))
+        // The same words in the other script are still its own.
+        assertTrue(isEcho("aaj mausam bahut accha hai", "आज मौसम बहुत अच्छा है, बाहर चलो।"))
+        assertTrue(isEcho("द वेदर इन पुणे", spoken))
+        assertFalse(isEcho("gaana bajao na yaar", "आज मौसम बहुत अच्छा है, बाहर चलो।"))
         assertTrue(isStop("ruko, stop"))
         assertFalse(isStop("stop the music"))
     }
@@ -48,6 +54,15 @@ class WordsTest {
         repeat(30) { gate.hear(0.1f) }
         // A click is not a voice.
         assertFalse(gate.hear(0.9f) || gate.hear(0.1f) || gate.hear(0.1f))
+    }
+
+    @Test fun `voices known to be a man's are told apart`() {
+        assertEquals(true, isMale("hi-in-x-hid-network"))
+        assertEquals(false, isMale("hi-in-x-hia-local"))
+        assertEquals(false, isMale("en-us-x-sfg#female_1-local"))
+        assertNull(isMale("hi-IN-default"))
+        assertTrue(wakes(listOf("Assistant", "वासु")))
+        assertFalse(wakes(listOf("Meera")))
     }
 
     @Test fun `loudness covers silence to shouting`() {

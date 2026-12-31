@@ -44,6 +44,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.webedge.vasu.UiState
 import com.webedge.vasu.VasuApp
+import com.webedge.vasu.voice.DeviceVoice
+import com.webedge.vasu.voice.Wakes
+import com.webedge.vasu.voice.wakes
+import androidx.compose.material3.FilterChip
+import android.content.Intent
+import android.speech.tts.TextToSpeech
+import kotlinx.coroutines.Job
+import androidx.compose.material3.RadioButton
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import com.webedge.vasu.data.ApiException
 import com.webedge.vasu.data.Memory
 import com.webedge.vasu.data.Persona
@@ -51,6 +61,12 @@ import com.webedge.vasu.device.Access
 import com.webedge.vasu.device.accessList
 import com.webedge.vasu.device.permissionSettings
 import kotlinx.coroutines.launch
+
+private const val SAMPLE_HINDI = "नमस्ते, मैं वासु हूँ। बताओ, आज क्या करना है?"
+private const val SAMPLE_ENGLISH = "Hi, I'm Vasu. So, what are we doing today?"
+
+/** `voices` is null until the device has listed them. `canWake` is false when the assistant has another name. */
+data class VoiceSettings(val wake: Boolean, val wakes: Wakes, val canWake: Boolean, val voices: List<DeviceVoice>?, val chosen: Set<String>)
 
 /** An access and whether it is allowed right now. */
 data class AccessRow(val access: Access, val granted: Boolean)
@@ -61,6 +77,11 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
     val scope = rememberCoroutineScope()
     var checked by remember { mutableIntStateOf(0) }
     var remote by remember { mutableStateOf(app.acceptRemote) }
+    var wake by remember { mutableStateOf(app.wakeByName) }
+    var easily by remember { mutableStateOf(app.wakes) }
+    var voices by remember { mutableStateOf<List<DeviceVoice>?>(null) }
+    var chosen by remember { mutableStateOf(setOfNotNull(app.chosenVoice(true), app.chosenVoice(false))) }
+    var sample by remember { mutableStateOf<Job?>(null) }
     var memories by remember { mutableStateOf<List<Memory>>(emptyList()) }
     var refused by remember { mutableStateOf(emptySet<String>()) }
     var asked by remember { mutableStateOf<Access?>(null) }
@@ -70,7 +91,11 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
     LifecycleResumeEffect(Unit) {
         checked++
         app.session.sendHello()
-        onPauseOrDispose { }
+        // Also off from the notification.
+        wake = app.wakeByName
+        // More voices may have been installed meanwhile.
+        val looking = scope.launch { voices = app.voices.choices() }
+        onPauseOrDispose { looking.cancel(); sample?.cancel() }
     }
     val rows = remember(checked) { accessList(context).map { AccessRow(it, it.granted(context)) } }
 
@@ -91,12 +116,29 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         checked++
         app.session.sendHello()
+        app.session.refresh()
         // Refused twice, Android stops showing the question; its settings are then the only way.
         asked?.let { if (result.values.any { ok -> !ok }) refused = refused + it.key }
     }
 
     SettingsContent(
         state, rows, memories, remote, app.vault.load()?.server.orEmpty(),
+        VoiceSettings(wake, easily, wakes(state.config.names), voices, chosen),
+        onWake = { wake = it; app.wakeByName = it },
+        onWakes = { easily = it; app.wakes = it },
+        onVoice = { hindi, voice ->
+            app.chooseVoice(hindi, voice?.name)
+            chosen = setOfNotNull(app.chosenVoice(true), app.chosenVoice(false))
+        },
+        onSample = { voice ->
+            sample?.cancel()
+            app.session.interrupt()
+            sample = scope.launch { app.voices.say(if (voice.hindi) SAMPLE_HINDI else SAMPLE_ENGLISH, voice) {} }
+        },
+        onMoreVoices = {
+            runCatching { context.startActivity(Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)) }
+                .onFailure { app.session.notify("Open Android's settings and search for “text-to-speech” to add voices.") }
+        },
         onPersona = { act { app.api.setPersona(app.vault.load() ?: return@act, it.id) } },
         onName = { act { app.api.setPreferredName(app.vault.load() ?: return@act, it); app.session.notify("Saved.") } },
         onAllow = { access ->
@@ -123,6 +165,7 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
 @Composable
 fun SettingsContent(
     state: UiState, access: List<AccessRow>, memories: List<Memory>, remote: Boolean, server: String,
+    voice: VoiceSettings, onWake: (Boolean) -> Unit, onWakes: (Wakes) -> Unit, onVoice: (hindi: Boolean, DeviceVoice?) -> Unit, onSample: (DeviceVoice) -> Unit, onMoreVoices: () -> Unit,
     onPersona: (Persona) -> Unit, onName: (String) -> Unit, onAllow: (Access) -> Unit, onAppInfo: () -> Unit,
     onRemote: (Boolean) -> Unit, onForget: (Memory) -> Unit, onUnpair: () -> Unit,
 ) = Column(
@@ -153,6 +196,38 @@ fun SettingsContent(
             OutlinedTextField(name, { name = it.take(60) }, Modifier.weight(1f), label = { Text("What it calls you") }, singleLine = true)
             TextButton({ onName(name) }, enabled = name.trim() != state.config.preferredName.orEmpty()) { Text("Save") }
         }
+    }
+
+    val assistant = state.config.assistantName
+    if (voice.canWake) Section("Wake on “$assistant”") {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Start talking when I say “$assistant”", style = MaterialTheme.typography.titleMedium)
+                Muted("Also behind other apps and with the screen off. The microphone stays on for this, which uses some battery. The name is recognized on this device, and until you say it nothing is saved or sent. After a restart, open the app once.")
+            }
+            Switch(voice.wake, onWake)
+        }
+        if (voice.wake) {
+            Muted("How easily it wakes. Choose Easily if it misses you, Strictly if it wakes when nobody called.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Wakes.entries.forEach { w -> FilterChip(w == voice.wakes, { onWakes(w) }, { Text(w.label) }) }
+            }
+        }
+    }
+
+    Section("Voice", "Play each one and keep the one you like. A voice chosen here is only for this device.") {
+        when {
+            voice.voices == null -> Muted("Looking for voices on this device.")
+            voice.voices.isEmpty() -> Muted("No voices found. Install “Speech Recognition & Synthesis from Google”.")
+            else -> listOf(true to "Hindi", false to "English").forEach { (hindi, language) ->
+                val offered = voice.voices.filter { it.hindi == hindi }
+                if (offered.isEmpty()) return@forEach
+                Text(language, style = MaterialTheme.typography.labelLarge, color = Hue.muted)
+                VoiceRow("Automatic", offered.none { it.name in voice.chosen }, null) { onVoice(hindi, null) }
+                offered.forEach { v -> VoiceRow(v.label, v.name in voice.chosen, { onSample(v) }) { onVoice(hindi, v) } }
+            }
+        }
+        if (voice.voices != null) TextButton(onMoreVoices) { Text("Get more voices") }
     }
 
     Section("Access", "Each one is optional. Without it, only what it is for stops working.") {
@@ -218,4 +293,14 @@ fun SettingsContent(
     Section("WebEdge Panel", server) {
         OutlinedButton(onUnpair) { Text("Disconnect this device", color = Hue.coral) }
     }
+}
+
+@Composable
+private fun VoiceRow(label: String, chosen: Boolean, onSample: (() -> Unit)?, onChoose: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).selectable(chosen, role = Role.RadioButton, onClick = onChoose),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    RadioButton(chosen, null, Modifier.padding(12.dp))
+    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+    if (onSample != null) TextButton(onSample, Modifier.semantics { contentDescription = "Play sample, $label" }) { Text("Play sample") }
 }

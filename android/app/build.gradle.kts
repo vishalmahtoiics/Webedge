@@ -20,8 +20,8 @@ android {
         applicationId = "com.webedge.vasu"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     signingConfigs {
@@ -38,6 +38,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+            // Android tablets and phones. The recognizer's engine adds about 7 MB for each kind of processor.
+            // -Pemulator adds the emulator's, to try an update there.
+            ndk { abiFilters += listOfNotNull("arm64-v8a", "armeabi-v7a", "x86_64".takeIf { project.hasProperty("emulator") }) }
             signingConfig = signingConfigs.findByName("release")
         }
     }
@@ -50,6 +53,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    packaging {
+        // The recognizer's engine is packed, which halves the download.
+        jniLibs { useLegacyPackaging = true }
     }
 
     testOptions {
@@ -72,9 +80,12 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
+    implementation(libs.onnxruntime.android)
 
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.junit)
+    // The same engine for the computer that runs the tests.
+    testImplementation(libs.onnxruntime.jvm)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)

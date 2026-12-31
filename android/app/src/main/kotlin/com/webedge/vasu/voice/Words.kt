@@ -20,9 +20,33 @@ fun isEcho(heard: String, spoken: String): Boolean {
     val h = words(heard)
     if (h.isEmpty()) return true
     if (h.size <= 2 && h.any { it in STOP_WORDS }) return false
-    val s = words(spoken).toSet()
-    return h.count { it in s } >= h.size * 0.7
+    val s = words(spoken)
+    val exact = s.toSet()
+    // The recognizer may write Hindi in Latin letters, or English in Hindi ones: then compare how it sounds.
+    val sounds = listOf(false, true).associateWith { hindi -> s.filter { it.hindi() == hindi }.map(::sound).toSet() }
+    return h.count { it in exact || sound(it) in sounds.getValue(!it.hindi()) } >= h.size * 0.7
 }
+
+private fun String.hindi() = any { it in '\u0900'..'\u097F' }
+
+/** The consonants of a word, roughly, the same for "gaana", "gana" and "गाना". */
+internal fun sound(word: String): String {
+    val latin = if (word.hindi()) word.map { DEVANAGARI[it] ?: "" }.joinToString("") else word
+    return latin
+        .replace("sh", "s").replace("ch", "c").replace("ph", "f").replace(Regex("(?<=[kgcjtdpb])h"), "")
+        .replace('d', 't').replace('w', 'v').replace('z', 'j').replace('q', 'k').replace('x', 'k').replace('m', 'n').replace(Regex("[aeiouy]"), "")
+        .replace(Regex("(.)\\1+"), "$1")
+        // A nasal at the end is often not written: "hain" and "hai".
+        .let { if (it.length > 1) it.removeSuffix("n") else it }
+        .ifEmpty { word }
+}
+
+private val DEVANAGARI = mapOf(
+    'क' to "k", 'ख' to "k", 'ग' to "g", 'घ' to "g", 'च' to "c", 'छ' to "c", 'ज' to "j", 'झ' to "j",
+    'ट' to "t", 'ठ' to "t", 'ड' to "d", 'ढ' to "d", 'ण' to "n", 'त' to "t", 'थ' to "t", 'द' to "d", 'ध' to "d", 'न' to "n",
+    'प' to "p", 'फ' to "f", 'ब' to "b", 'भ' to "b", 'म' to "n", 'र' to "r", 'ल' to "l", 'व' to "v",
+    'श' to "s", 'ष' to "s", 'स' to "s", 'ह' to "h", 'ं' to "n", 'ँ' to "n",
+)
 
 /** Enough to stop talking for: a word that means stop, or more than a stray sound. */
 fun isInterruption(heard: String, spoken: String): Boolean {

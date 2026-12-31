@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -23,11 +24,15 @@ import kotlinx.coroutines.launch
 
 /**
  * Lets the microphone work while another app is on screen, and shows the
- * notification that says it is on. It runs exactly as long as a conversation does.
+ * notification that says it is on. It runs exactly as long as a conversation
+ * does, or the wait for the name that starts one.
  */
 class ListeningService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val session get() = (application as VasuApp).session
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "vasu:talking").apply { setReferenceCounted(false) }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,39 +42,56 @@ class ListeningService : Service() {
             ServiceCompat.startForeground(this, Notices.LISTENING, Notices.listening(this, session.state.value), type)
         } catch (_: RuntimeException) {
             // Without this Android would silence the microphone; better to stop and say so.
-            session.endVoice()
+            session.giveUp()
             stopSelf()
             return START_NOT_STICKY
         }
+        running = true
         scope.launch {
-            session.state.map { Triple(it.nearby?.paused, it.phase, it.nameNeeded) }.distinctUntilChanged().collect {
+            session.state.map { listOf(it.nearby?.paused, it.phase, it.nameNeeded, it.waiting) }.distinctUntilChanged().collect {
                 if (wanted(session.state.value)) Notices.show(this@ListeningService, Notices.LISTENING, Notices.listening(this@ListeningService, session.state.value))
+            }
+        }
+        // With the screen off, the time between a question and its answer has no sound to keep the device awake.
+        scope.launch {
+            session.state.map { it.voiceOn || it.nearby != null }.distinctUntilChanged().collect { talking ->
+                if (talking) awake.acquire(TALK_LIMIT_MS) else awake.release()
             }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        running = false
         scope.cancel()
+        if (awake.isHeld) awake.release()
         super.onDestroy()
     }
 
-    /** Swiping the app away ends the conversation: nobody expects it to go on listening. */
+    /** Swiping the app away ends the conversation. The wait for the name goes on, and the notification says so and turns it off. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         session.endVoice()
     }
 
     companion object {
-        fun wanted(state: UiState) = state.voiceOn || state.nearby != null
+        private const val TALK_LIMIT_MS = 4 * 60 * 60 * 1000L
+
+        /** Android lets the microphone be used from the background only while this is already running. */
+        var running = false
+            private set
+
+        fun wanted(state: UiState) = state.voiceOn || state.nearby != null || state.waiting
     }
 }
 
 /** The buttons on the notifications. */
 class NotificationActions : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val session = (context.applicationContext as VasuApp).session
+        val app = context.applicationContext as VasuApp
+        val session = app.session
         when (intent.action) {
             STOP -> session.endVoice()
+            WAKE_OFF -> app.wakeByName = false
             PAUSE -> session.pauseNearby(true)
             RESUME -> session.pauseNearby(false)
             APPROVE, DECLINE -> session.answer(intent.getStringExtra(CALL) ?: return, intent.action == APPROVE)
@@ -78,6 +100,7 @@ class NotificationActions : BroadcastReceiver() {
 
     companion object {
         const val STOP = "stop"
+        const val WAKE_OFF = "wake_off"
         const val PAUSE = "pause"
         const val RESUME = "resume"
         const val APPROVE = "approve"
@@ -125,6 +148,11 @@ object Notices {
             setContentText(if (nearby.paused) "Nothing is being heard or written down." else "What is said nearby is being written down.")
             if (nearby.paused) addAction(0, "Resume", act(context, NotificationActions.RESUME))
             else addAction(0, "Pause", act(context, NotificationActions.PAUSE))
+        } else if (state.waiting) {
+            setContentTitle("Say “$name”")
+            setContentText("The microphone is on only to hear the name. Nothing is saved or sent.")
+            addAction(0, "Turn off", act(context, NotificationActions.WAKE_OFF))
+            return@apply
         } else {
             setContentTitle("$name is listening")
             setContentText(if (state.nameNeeded) "Something is playing, so start with “$name”." else "Just talk. Say “stop” to interrupt.")

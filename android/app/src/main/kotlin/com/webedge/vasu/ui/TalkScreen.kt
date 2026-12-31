@@ -127,6 +127,7 @@ private fun caption(state: UiState): String = when {
     state.voiceOn && state.nameNeeded -> "Something else is playing"
     state.phase == Phase.LISTENING -> "Just talk, there is nothing to press"
     state.connection == Connection.ONLINE && state.config.enabled && !state.config.ready -> "Add an AI key in your WebEdge Panel, under AI Assistant"
+    state.waiting -> "Say “${state.config.assistantName}” or tap the microphone. Until then it hears only the name, and nothing is saved or sent."
     state.connection == Connection.ONLINE && state.config.enabled -> "Tap the microphone and we'll talk"
     else -> ""
 }
@@ -137,17 +138,15 @@ private fun UiState.preferred() = config.preferredName ?: config.ownerName.subst
 private fun Status(state: UiState) = Row(
     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Only a problem is worth a place here.
+    if (state.connection != Connection.ONLINE) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         val (color, text) = when (state.connection) {
-            Connection.ONLINE -> Hue.teal to "WebEdge connected"
             Connection.CONNECTING -> Hue.warm to "Connecting to WebEdge"
-            Connection.OFFLINE -> Hue.coral to "WebEdge not connected"
+            else -> Hue.coral to "WebEdge not connected"
         }
         Dot(color)
         Muted(text)
     }
-    val online = state.devices.count { it.online }
-    Muted(listOfNotNull(state.config.persona?.name, if (online > 1) "$online devices online" else null).joinToString("  ·  "))
 }
 
 @Composable

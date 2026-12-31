@@ -26,6 +26,8 @@ import com.webedge.vasu.device.accessList
 import com.webedge.vasu.voice.AndroidVoices
 import com.webedge.vasu.voice.DeviceRecognizer
 import com.webedge.vasu.voice.Microphone
+import com.webedge.vasu.voice.WakeWord
+import com.webedge.vasu.voice.Wakes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +47,8 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
     val vault: Vault by lazy { KeystoreVault(this) }
     val api by lazy { Api(http) }
 
+    val voices by lazy { AndroidVoices(this, { prefs.getString(voiceKey(it), null) }) { session.notify(it) } }
+
     private lateinit var connection: LiveHttp
     lateinit var session: Session
         private set
@@ -60,10 +64,11 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
             scope = scope,
             host = this,
             api = api,
-            voices = AndroidVoices(this) { session.notify(it) },
+            voices = voices,
             recognizer = DeviceRecognizer(this),
             microphone = Microphone::frames,
             actions = AndroidActions(this) { visible },
+            wakeWord = { WakeWord.listen(this) { wakes } },
             live = { events -> LiveHttp(http, scope, events).also { connection = it } },
         )
         vault.load()?.let(session::attach)
@@ -88,7 +93,7 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
                     ContextCompat.startForegroundService(this@VasuApp, service)
                 } catch (_: IllegalStateException) {
                     // Android refuses this from the background; then the microphone would go silent there too.
-                    session.endVoice()
+                    session.giveUp()
                     session.notify("Open ${session.state.value.config.assistantName} first, then start listening.")
                 }
             }
@@ -130,6 +135,31 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
         get() = prefs.getBoolean("remote", false)
         set(value) = prefs.edit { putBoolean("remote", value) }
 
+    /** Saying the name starts a conversation, also behind other apps and with the screen off. */
+    var wakeByName: Boolean
+        get() = prefs.getBoolean("wake", true)
+        set(value) {
+            prefs.edit { putBoolean("wake", value) }
+            session.refresh()
+        }
+
+    /** Read for every sound, from another thread. */
+    @Volatile
+    private var wakesNow: Wakes? = null
+    var wakes: Wakes
+        get() = wakesNow ?: (Wakes.entries.firstOrNull { it.name == prefs.getString("wakes", null) } ?: Wakes.NORMALLY).also { wakesNow = it }
+        set(value) {
+            wakesNow = value
+            prefs.edit { putString("wakes", value.name) }
+        }
+
+    /** The voice chosen on this device for Hindi, or for anything else; null leaves it to the personality. */
+    fun chosenVoice(hindi: Boolean): String? = prefs.getString(voiceKey(hindi), null)
+
+    fun chooseVoice(hindi: Boolean, name: String?) = prefs.edit { putString(voiceKey(hindi), name) }
+
+    private fun voiceKey(hindi: Boolean) = if (hindi) "voice.hi" else "voice.en"
+
     // ── In and out of sight ──
 
     override fun onStart(owner: LifecycleOwner) {
@@ -138,6 +168,7 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
         session.reconnect()
         // Access may have changed in Android's settings meanwhile.
         session.sendHello()
+        session.refresh()
         Notices.clearApproval(this)
     }
 
@@ -155,6 +186,8 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
     // ── Host ──
 
     override fun mayListen() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun mayWait() = wakeByName && (visible || ListeningService.running)
 
     override fun otherSoundPlaying(): Boolean = getSystemService(AudioManager::class.java).activePlaybackConfigurations.any {
         it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA || it.audioAttributes.usage == AudioAttributes.USAGE_GAME

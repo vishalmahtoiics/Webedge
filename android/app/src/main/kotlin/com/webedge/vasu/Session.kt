@@ -24,6 +24,7 @@ import com.webedge.vasu.voice.isInterruption
 import com.webedge.vasu.voice.isStop
 import com.webedge.vasu.voice.mentions
 import com.webedge.vasu.voice.spokenAnswer
+import com.webedge.vasu.voice.wakes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -62,6 +63,8 @@ data class UiState(
     /** A hands-free conversation is on: it listens again after each reply. */
     val voiceOn: Boolean = false,
     val phase: Phase = Phase.IDLE,
+    /** The microphone is on for one thing only: hearing the name. Nothing is recognized, kept or sent. */
+    val waiting: Boolean = false,
     /** What is being said right now, still changing. */
     val hearing: String = "",
     /** Something else is playing, so only words that begin with the name count. */
@@ -83,6 +86,8 @@ data class ActionResult(val ok: Boolean, val text: String)
 /** What the session needs from Android, so it can be tested without one. */
 interface Host {
     fun mayListen(): Boolean
+    /** The owner wants the name to wake it, and Android would allow the microphone right now. */
+    fun mayWait(): Boolean
     /** Sound from another app is playing. */
     fun otherSoundPlaying(): Boolean
     fun permissions(): Map<String, Boolean>
@@ -105,6 +110,10 @@ class Session(
     private val recognizer: Recognizer,
     private val microphone: () -> Flow<MicFrame>,
     private val actions: DeviceActions,
+    /** A value each time the name is said. */
+    private val wakeWord: () -> Flow<Unit>,
+    /** Milliseconds that only go forward. */
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     live: (LiveEvents) -> Live,
 ) : LiveEvents {
     private val _state = MutableStateFlow(UiState())
@@ -130,8 +139,14 @@ class Session(
     /** The voice service is listening for this device. */
     private var cloudOpen = false
     private var opening: Job? = null
+    private var waiter: Job? = null
+    /** Called by name while the panel was out of reach; the conversation starts once it is back. */
+    private var calledAt: Long? = null
+    /** The conversation was started by name, so a short silence ends it. */
+    private var byName = false
 
-    private val now get() = System.nanoTime() / 1_000_000
+    private val idleLimit get() = if (byName && host.mayWait()) NAMED_IDLE_LIMIT_MS else IDLE_LIMIT_MS
+    private val now get() = clock()
     private val s get() = _state.value
     private val cloud get() = s.nearby?.cloud ?: (s.config.speechToText == "cloud")
 
@@ -149,13 +164,14 @@ class Session(
 
     /** Lets the connection go while nothing is happening and nobody is looking. */
     fun rest() {
-        if (!s.voiceOn && s.nearby == null && turnId == null) live.disconnect()
+        if (!s.voiceOn && s.nearby == null && turnId == null && !calling()) live.disconnect()
     }
 
     fun detach(notice: String? = null) {
         endVoice()
         speaker.stop()
         opening?.cancel()
+        stopWaiting()
         link = null
         turnId = null
         live.disconnect()
@@ -195,7 +211,10 @@ class Session(
     fun startVoice() {
         if (s.voiceOn || !usable() || !free()) return
         if (!host.mayListen()) return notify("Allow the microphone to talk to ${s.config.assistantName}.")
-        _state.update { it.copy(voiceOn = true) }
+        calledAt = null
+        byName = false
+        stopWaiting()
+        _state.update { it.copy(voiceOn = true, waiting = false) }
         lastWords = now
         emptyInARow = 0
         speaker.stop()
@@ -210,6 +229,56 @@ class Session(
         interrupt()
         stopListening()
         settle()
+    }
+
+    // ── Waiting for the name ──
+
+    /** Looks again at whether to wait for the name: a setting, a permission or what is on screen has changed. */
+    fun refresh() = settle()
+
+    /** Leaves the microphone alone; Android would not let it run. */
+    fun giveUp() {
+        endVoice()
+        stopWaiting()
+        _state.update { it.copy(waiting = false) }
+    }
+
+    private fun waitForName() {
+        val wait = link != null && s.config.enabled && !s.voiceOn && s.nearby == null && wakes(s.config.names) && host.mayListen() && host.mayWait()
+        if (s.waiting != wait) _state.update { it.copy(waiting = wait) }
+        // Its own voice says its name too.
+        if (!wait || speaker.speaking) return stopWaiting()
+        if (waiter?.isActive == true) return
+        waiter = scope.launch {
+            while (true) {
+                // Another app may hold the microphone for a while; try again rather than give up.
+                wakeWord().catch { e -> if (e is CancellationException) throw e }.collect { called() }
+                delay(5_000)
+            }
+        }
+    }
+
+    private fun stopWaiting() {
+        waiter?.cancel()
+        waiter = null
+    }
+
+    private fun calling() = calledAt?.let { now - it < CALL_LIMIT_MS } == true
+
+    /** Someone said the name. */
+    private fun called() {
+        if (s.voiceOn || s.nearby != null) return
+        if (s.connection != Connection.ONLINE) {
+            // It lets the connection go while it waits in the background.
+            calledAt = now
+            return reconnect()
+        }
+        // Whatever it was doing for a typed message, it is being spoken to now.
+        interrupt()
+        startVoice()
+        if (!s.voiceOn) return
+        byName = true
+        voices.chime()
     }
 
     fun sendText(text: String) {
@@ -316,9 +385,12 @@ class Session(
         val wanted = s.connection == Connection.ONLINE && (s.voiceOn || (nearby != null && !nearby.paused))
         if (!wanted) {
             stopListening()
+            waitForName()
             _state.update { it.copy(phase = if (speaker.speaking) Phase.SPEAKING else if (turnDone) Phase.IDLE else Phase.THINKING) }
             return
         }
+        stopWaiting()
+        _state.update { it.copy(waiting = false) }
         val phase = when {
             speaker.speaking -> Phase.SPEAKING
             !turnDone && s.confirm == null -> Phase.THINKING
@@ -376,7 +448,7 @@ class Session(
         } else if (speaker.speaking && gate.hear(frame.level)) {
             talkedOver()
         }
-        if (s.voiceOn && s.phase == Phase.LISTENING && now - lastWords > IDLE_LIMIT_MS) wentQuiet()
+        if (s.voiceOn && s.phase == Phase.LISTENING && now - lastWords > idleLimit) wentQuiet()
     }
 
     private fun startRecognizer() {
@@ -396,7 +468,7 @@ class Session(
                 } else {
                     emptyInARow++
                 }
-                if (s.voiceOn && now - lastWords > IDLE_LIMIT_MS) return wentQuiet()
+                if (s.voiceOn && now - lastWords > idleLimit) return wentQuiet()
                 // Some recognizers give up at once when they are busy; do not spin on them.
                 restart?.cancel()
                 restart = scope.launch {
@@ -423,7 +495,8 @@ class Session(
 
     private fun wentQuiet() {
         endVoice()
-        notify("I stopped listening because it was quiet. Tap the microphone to carry on.")
+        // Back to waiting for the name, which the screen and the notification already say.
+        if (!s.waiting) notify("I stopped listening because it was quiet. Tap the microphone to carry on.")
     }
 
     /** Someone spoke over the assistant. While it waits for a yes, that is an answer and not a change of mind. */
@@ -551,6 +624,7 @@ class Session(
                 if (engineChanged) stopListening()
                 if (!event.config.enabled && s.voiceOn) endVoice()
                 settle()
+                if (event.first && calling()) called()
             }
             is ServerEvent.Devices -> _state.update { it.copy(devices = event.devices, thisDeviceId = event.thisDeviceId) }
 
@@ -715,6 +789,9 @@ class Session(
     private companion object {
         /** A forgotten microphone turns itself off. */
         const val IDLE_LIMIT_MS = 180_000L
+        /** Called by name it goes back to waiting sooner, since the name brings it back. */
+        const val NAMED_IDLE_LIMIT_MS = 30_000L
+        const val CALL_LIMIT_MS = 15_000L
         const val ECHO_TAIL_MS = 1_500L
         const val LOCAL = "local:"
         const val REPLY = "reply:"

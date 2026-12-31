@@ -72,6 +72,7 @@ fun App(app: VasuApp, pairing: PairingLink?) {
     }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         app.session.sendHello()
+        app.session.refresh()
         if (app.mayListen()) begin(afterMic)
         else {
             session.notify("The microphone is not allowed. You can allow it in Android's settings for this app.")

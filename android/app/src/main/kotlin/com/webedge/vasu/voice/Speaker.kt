@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -35,7 +36,12 @@ interface Voices {
     suspend fun play(pcm: Channel<ByteArray>, sampleRate: Int, onStart: () -> Unit, onLevel: (Float) -> Unit)
     fun configure(language: String?, persona: Persona?)
     fun focus(take: Boolean)
+    /** A short sound that says it is listening now. */
+    fun chime()
 }
+
+/** One of the device's own voices. `male` is null when nothing says which it is. */
+data class DeviceVoice(val name: String, val hindi: Boolean, val label: String, val male: Boolean?)
 
 /**
  * Speaks a reply piece by piece, in order, and knows which piece is being heard.
@@ -125,8 +131,32 @@ class Speaker(
     }
 }
 
+private val MALE = setOf("end", "ene", "hid", "hie", "iom", "iol", "tpd")
+private val FEMALE = setOf("ena", "enc", "hia", "hic", "cfn", "sfg", "tpf", "iob")
+
+/**
+ * Android does not say whether a voice is a man's or a woman's. Google's engine
+ * puts a code in the name, and these are the ones known for Hindi and English.
+ */
+fun isMale(voice: String): Boolean? {
+    val name = voice.lowercase()
+    val code = Regex("-x-([a-z]+)-").find(name)?.groupValues?.get(1)
+    return when {
+        code in MALE -> true
+        code in FEMALE -> false
+        "female" in name -> false
+        "male" in name -> true
+        else -> null
+    }
+}
+
 /** Android's text-to-speech for `say`, and an audio track for streamed speech. */
-class AndroidVoices(private val context: Context, private val onProblem: (String) -> Unit) : Voices {
+class AndroidVoices(
+    private val context: Context,
+    /** The voice the owner chose for Hindi, or for anything else. */
+    private val chosen: (hindi: Boolean) -> String?,
+    private val onProblem: (String) -> Unit,
+) : Voices {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -134,6 +164,7 @@ class AndroidVoices(private val context: Context, private val onProblem: (String
         .build()
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attributes).build()
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var tts: TextToSpeech? = null
     private var ready = CompletableDeferred<Boolean>()
     private var language: String? = null
@@ -153,14 +184,20 @@ class AndroidVoices(private val context: Context, private val onProblem: (String
         this.persona = persona
     }
 
-    override suspend fun say(text: String, onLevel: (Float) -> Unit) {
+    override suspend fun say(text: String, onLevel: (Float) -> Unit) = say(text, null, onLevel)
+
+    /** `with` is a voice to try out, whatever is chosen. */
+    suspend fun say(text: String, with: DeviceVoice?, onLevel: (Float) -> Unit) {
         val engine = engine() ?: return onProblem("This device has no working text-to-speech voice, so replies are silent. Install “Speech Recognition & Synthesis from Google”.")
-        val hindi = text.any { it in '\u0900'..'\u097F' }
+        val hindi = with?.hindi ?: text.any { it in '\u0900'..'\u097F' }
         val locale = if (hindi) Locale.forLanguageTag("hi-IN") else Locale.forLanguageTag(language ?: "en-IN")
         if (engine.setLanguage(locale) < TextToSpeech.LANG_AVAILABLE) engine.setLanguage(Locale.getDefault())
-        pickVoice(engine, locale)?.let { engine.voice = it }
+        val voice = pickVoice(engine, locale, hindi, with?.name)
+        voice?.let { engine.voice = it }
         engine.setSpeechRate(persona?.speed ?: 1f)
-        engine.setPitch(persona?.pitch ?: 1f)
+        // Better a deepened voice than a woman's for someone who is a man.
+        val deepen = persona?.voiceGender == "MALE" && voice == null
+        engine.setPitch((persona?.pitch ?: 1f) * if (deepen) 0.82f else 1f)
 
         // The engine reports no loudness, so the orb moves to a stand-in rhythm.
         val pulse = CoroutineScope(currentCoroutineContext()).launch {
@@ -205,23 +242,49 @@ class AndroidVoices(private val context: Context, private val onProblem: (String
         return null
     }
 
-    /**
-     * Android does not say whether a voice is female or male. Google's engine
-     * puts a code in the name, and these are the ones known for English and
-     * Hindi; on any other engine its default voice is used.
-     */
-    private fun pickVoice(engine: TextToSpeech, locale: Locale): Voice? {
-        val wanted = persona?.voiceGender ?: return null
-        val codes = when (wanted) {
-            "FEMALE" -> listOf("ena", "enc", "hia", "hic", "cfn", "sfg", "tpf", "iob")
-            "MALE" -> listOf("end", "ene", "hid", "hie", "iom", "tpd", "iol")
-            else -> return null
+    private fun installed(engine: TextToSpeech, language: String) = runCatching { engine.voices }.getOrNull().orEmpty()
+        .filter { it.locale.language == language && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
+
+    /** The owner's choice, or the best one for the personality; null leaves the engine's default. */
+    private fun pickVoice(engine: TextToSpeech, locale: Locale, hindi: Boolean, name: String?): Voice? {
+        val offered = installed(engine, locale.language)
+        offered.firstOrNull { it.name == (name ?: chosen(hindi)) }?.let { return it }
+        val male = when (persona?.voiceGender) { "MALE" -> true; "FEMALE" -> false; else -> return null }
+        return offered.filter { isMale(it.name) == male }.maxWithOrNull(
+            compareBy<Voice> { it.locale.country == locale.country }.thenBy { it.quality }.thenBy { !it.isNetworkConnectionRequired }.thenByDescending { it.name },
+        )
+    }
+
+    /** Hindi and Indian English voices on this device, for the owner to choose from; men first. */
+    suspend fun choices(): List<DeviceVoice> {
+        val engine = engine() ?: return emptyList()
+        return listOf(true, false).flatMap { hindi ->
+            val all = installed(engine, if (hindi) "hi" else "en")
+            val counts = mutableMapOf<Boolean?, Int>()
+            all.filter { it.locale.country == "IN" }.ifEmpty { all }
+                .sortedWith(compareBy<Voice> { when (isMale(it.name)) { true -> 0; null -> 1; false -> 2 } }.thenByDescending { it.quality }.thenBy { it.name })
+                .map {
+                    val male = isMale(it.name)
+                    val number = counts.merge(male, 1, Int::plus)
+                    val kind = when (male) { true -> "Male"; false -> "Female"; null -> "Voice" }
+                    DeviceVoice(it.name, hindi, "$kind $number" + if (it.isNetworkConnectionRequired) ", needs internet" else "", male)
+                }
         }
-        val offered = runCatching { engine.voices }.getOrNull().orEmpty()
-            .filter { it.locale.language == locale.language && TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features }
-            .sortedWith(compareByDescending<Voice> { it.locale.country == locale.country }.thenByDescending { it.quality })
-        return codes.firstNotNullOfOrNull { code -> offered.firstOrNull { "-x-$code-" in it.name } }
-            ?: offered.firstOrNull { "#$wanted".lowercase() in it.name.lowercase() }
+    }
+
+    override fun chime() {
+        scope.launch {
+            val rate = 24_000
+            val notes = listOf(660.0, 990.0)
+            val each = rate / 11
+            val pcm = ByteBuffer.allocate(notes.size * each * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (note in notes) for (i in 0 until each) {
+                val fade = kotlin.math.sin(Math.PI * i / each)
+                pcm.putShort((kotlin.math.sin(2 * Math.PI * note * i / rate) * fade * 7_000).toInt().toShort())
+            }
+            val sound = Channel<ByteArray>(1).apply { trySend(pcm.array()); close() }
+            play(sound, rate, {}, {})
+        }
     }
 
     override suspend fun play(pcm: Channel<ByteArray>, sampleRate: Int, onStart: () -> Unit, onLevel: (Float) -> Unit) {

@@ -50,6 +50,27 @@ listening, shows it on screen and in a notification, and stops when the
 connection drops. It cannot use any tool. Audio is never stored; text is, until
 it is deleted. A pause closes the line to the speech service.
 
+## Waking on the name
+
+While the app waits, `voice/WakeWord.kt` listens for one word, "Vasu", on the
+device. Nothing it hears is recognized as text, kept or sent, and it needs no
+key. A notification says the microphone is on for this and has a button that
+turns it off; so does Settings. It works behind other apps and with the screen
+off, because the app starts the wait while it is on screen and holds a
+microphone service from then on. Android does not let an app start that from
+the background, so after a restart the app has to be opened once.
+
+It does not wait during a nearby conversation, while the assistant speaks, or
+when the assistant has another name in the panel: the model knows only this one.
+Called by name, a conversation ends after 30 quiet seconds and the wait resumes.
+
+Three small models in `assets/wake/`:
+
+| Model | From |
+|---|---|
+| `melspectrogram`, `embedding` | [openWakeWord](https://github.com/dscripka/openWakeWord) 0.5.1, Apache-2.0, after Google's speech_embedding |
+| `vasu` | Trained here with `android/wake/`; its README says how, and how well it does |
+
 ## What Android does not allow
 
 | Asked for | What happens |

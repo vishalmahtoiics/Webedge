@@ -31,6 +31,9 @@ import com.webedge.vasu.ui.Tab
 import com.webedge.vasu.ui.TalkScreen
 import com.webedge.vasu.ui.TranscriptDetail
 import com.webedge.vasu.ui.VasuTheme
+import com.webedge.vasu.ui.VoiceSettings
+import com.webedge.vasu.voice.DeviceVoice
+import com.webedge.vasu.voice.Wakes
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -53,7 +56,7 @@ class ScreensTest {
     @Before fun still() { compose.mainClock.autoAdvance = false }
 
     private val personas = listOf(
-        Persona("p1", "Meera", "Warm, witty and a little playful", "FEMALE"),
+        Persona("p1", "Vasu", "Warm, witty and a little flirty", "MALE"),
         Persona("p2", "Kabir", "Relaxed, dry humour, a good listener", "MALE"),
         Persona("p3", "Focus", "Calm and brief, for getting things done"),
     )
@@ -91,7 +94,19 @@ class ScreensTest {
 
     private fun talk(name: String, state: UiState, level: Float = 0f) = show(name, state, Tab.TALK) { TalkScreen(state, { level }, actions, it) }
 
-    @Test fun talkIdle() = talk("talk-idle", base)
+    @Test fun talkIdle() {
+        talk("talk-idle", base)
+        compose.onNodeWithText("connected", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Vasu").assertDoesNotExist()
+    }
+    @Test fun talkWaiting() {
+        talk("talk-waiting", base.copy(waiting = true))
+        compose.onNodeWithText("Say “Vasu” or tap the microphone", substring = true).assertExists()
+    }
+    @Test fun talkOffline() {
+        talk("talk-offline", base.copy(connection = Connection.OFFLINE))
+        compose.onNodeWithText("WebEdge not connected").assertExists()
+    }
     @Test fun talkListening() = talk("talk-listening", base.copy(voiceOn = true, phase = Phase.LISTENING, hearing = "and after that open the camera", messages = chat.take(2)), 0.7f)
 
     @Test fun talkConfirm() {
@@ -148,11 +163,13 @@ class ScreensTest {
         )
     }
 
-    @Test @Config(qualifiers = "w800dp-h2600dp-port-mdpi") fun settings() {
+    @Test @Config(qualifiers = "w800dp-h3600dp-port-mdpi") fun settings() {
         val context = RuntimeEnvironment.getApplication()
         show("settings", base, Tab.SETTINGS) {
             SettingsContent(
                 base, accessList(context).mapIndexed { i, a -> AccessRow(a, i < 2) }, listOf(Memory("m", "Prefers tea to coffee.")), true, "https://panel.example.com",
+                VoiceSettings(true, Wakes.NORMALLY, true, listOf(DeviceVoice("hid", true, "Male 1", true), DeviceVoice("hia", true, "Female 1", false), DeviceVoice("end", false, "Male 1, needs internet", true)), setOf("hid")),
+                {}, {}, { _, v -> heard += "voice:${v?.name}" }, { heard += "sample:${it.name}" }, {},
                 {}, {}, {}, {}, {}, {}, {},
             )
         }

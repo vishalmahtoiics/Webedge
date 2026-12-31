@@ -47,12 +47,18 @@ class SessionTest {
         val mic = MutableSharedFlow<MicFrame>()
         var music = false
         var remote = false
+        var mayWait = false
+        val name = MutableSharedFlow<Unit>()
+        var chimes = 0
+        var connects = 0
+        var reachable = true
         val performed = mutableListOf<String>()
 
         val session = Session(
             scope = scope.backgroundScope,
             host = object : Host {
                 override fun mayListen() = true
+                override fun mayWait() = mayWait
                 override fun otherSoundPlaying() = music
                 override fun permissions() = mapOf("microphone" to true)
                 override fun hello() = "16" to "1.0"
@@ -67,6 +73,7 @@ class SessionTest {
                 }
                 override fun configure(language: String?, persona: Persona?) = Unit
                 override fun focus(take: Boolean) = Unit
+                override fun chime() { chimes++ }
             },
             recognizer = object : Recognizer {
                 override fun start(language: String?, listener: Recognizer.Listener) { recognizer = listener }
@@ -74,10 +81,12 @@ class SessionTest {
             },
             microphone = { mic },
             actions = { call -> performed += call.name; ActionResult(true, "Done.") },
+            wakeWord = { name },
+            clock = { scope.testScheduler.currentTime },
             live = { e ->
                 events = e
                 object : Live {
-                    override fun connect(link: Link) = e.onConnection(Connection.ONLINE)
+                    override fun connect(link: Link) { connects++; if (reachable) e.onConnection(Connection.ONLINE) }
                     override fun disconnect() = e.onConnection(Connection.OFFLINE)
                     override fun send(type: String, build: JsonObjectBuilder.() -> Unit): Boolean {
                         sent += type to buildJsonObject(build)
@@ -93,6 +102,10 @@ class SessionTest {
             session.attach(Link("https://panel.example.com", "wed_x", "d1"))
             on(ServerEvent.Config(DeviceConfig(enabled = true, ready = true, nearby = NearbyConfig(true), speechToText = if (cloud) "cloud" else "device"), true))
         }
+
+        val named get() = name.subscriptionCount.value > 0
+        fun waitForName() { mayWait = true; session.refresh(); scope.runCurrent() }
+        fun callByName() { scope.backgroundScope.launch { name.emit(Unit) }; scope.runCurrent() }
 
         fun on(event: ServerEvent) { events.onEvent(event); scope.runCurrent() }
         fun after(ms: Long) { scope.advanceTimeBy(ms); scope.runCurrent() }
@@ -118,6 +131,69 @@ class SessionTest {
     }
 
     private fun world(cloud: Boolean = false, block: World.() -> Unit) = runTest { World(this, cloud).block() }
+
+    @Test fun `saying the name starts a conversation, and silence goes back to waiting`() = world {
+        assertFalse(state.waiting)
+        waitForName()
+        assertTrue(state.waiting && named)
+        assertNull("nothing is recognized while it waits", recognizer)
+        callByName()
+        assertTrue(state.voiceOn)
+        assertFalse(state.waiting || named)
+        assertEquals(1, chimes)
+        assertEquals(Phase.LISTENING, state.phase)
+        after(31_000)
+        hear("")
+        assertFalse(state.voiceOn)
+        assertTrue(state.waiting && named)
+        assertNull("the screen already says so", state.notice)
+        assertTrue(sent.none { it.first == "user.message" })
+    }
+
+    @Test fun `it does not wait for its name in a nearby conversation, while it speaks, or when told not to`() = world {
+        waitForName()
+        val spoken = run { session.sendText("hello"); last("user.message").s("turnId") }
+        on(ServerEvent.Speak(spoken, 0, "I am Vasu."))
+        assertFalse("its own voice says its name", named)
+        on(ServerEvent.TurnDone(spoken, "m", "I am Vasu.", false))
+        after(1_100)
+        assertTrue(named)
+
+        on(ServerEvent.NearbyStarted("n1", false))
+        after(1_100)
+        assertFalse(state.waiting || named)
+        session.pauseNearby(true)
+        after(100)
+        assertFalse("paused means nothing is heard", state.waiting || named)
+        session.stopNearby()
+        after(100)
+        assertTrue(named)
+
+        mayWait = false
+        session.refresh()
+        after(1)
+        assertFalse(state.waiting || named)
+    }
+
+    @Test fun `called by name while disconnected, it connects first`() = world {
+        waitForName()
+        session.rest()
+        assertTrue(state.waiting && named)
+        reachable = false
+        val before = connects
+        callByName()
+        assertEquals(before + 1, connects)
+        assertFalse(state.voiceOn)
+        events.onConnection(Connection.ONLINE)
+        on(ServerEvent.Config(state.config, true))
+        assertTrue(state.voiceOn)
+    }
+
+    @Test fun `another name does not wait`() = world {
+        on(ServerEvent.Config(state.config.copy(assistantName = "Meera"), false))
+        waitForName()
+        assertFalse(state.waiting || named)
+    }
 
     @Test fun `a conversation goes on without touching the screen`() = world {
         session.startVoice()
