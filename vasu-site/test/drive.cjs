@@ -33,10 +33,18 @@ const P='http://127.0.0.1:4010/api/assistant';const set=b=>fetch(P+'/__set',{met
  // drop
  await p.fill('textarea','drop');await p.keyboard.press('Enter');await p.waitForSelector('.v-notice');console.log('drop:',await p.textContent('.v-notice'));
  // panel down and back
- await set({down:true});await p.evaluate(()=>dispatchEvent(new Event('online')));await p.waitForSelector('.v-dot[data-on=false]');await set({down:false});await p.waitForSelector('.v-dot[data-on=true]');console.log('reconnects');
+ await set({down:true});await p.evaluate(()=>dispatchEvent(new Event('online')));await p.waitForSelector('.v-dot:not([data-on])');await set({down:false});await p.waitForSelector('.v-dot[data-on=true]');console.log('reconnects');
  await p.click('nav button:nth-child(2)');await p.click('text=First talk');await p.waitForSelector('.v-mine');
  await p.click('nav button:nth-child(3)');await p.click('text=Coach');await p.waitForTimeout(200);
  await p.setViewportSize({width:390,height:844});await p.click('nav button:nth-child(1)');await p.waitForTimeout(300);assert(await p.evaluate(()=>document.documentElement.scrollWidth)<=390);
+ // its name, from a page opened with the microphone already allowed
+ await p.setViewportSize({width:1100,height:760});await ctx.grantPermissions(['microphone']);await p.reload();await p.waitForSelector('text=waiting for “Vasu”');await p.waitForTimeout(100);
+ const lives=async()=>(await log()).filter(x=>x.body?.type==='user.message').map(x=>x.body.text);let n=(await lives()).length;
+ await p.evaluate(()=>{hear('kal party hai kya',false);hear('kal party hai kya',true)});await p.waitForTimeout(200);assert.equal((await lives()).length,n);assert(!(await p.innerText('body')).includes('party'));
+ await p.evaluate(()=>hear('Vasu',false));await until('Listening');await p.evaluate(()=>hear('Vasu',true));await p.waitForTimeout(150);assert.equal((await lives()).length,n);
+ await p.evaluate(()=>hear('tell me a story',true));await until('Speaking');await p.evaluate(()=>hear('वासु',false));await until('Listening');await p.evaluate(()=>hear('वासु',true));
+ await p.click('.v-mic');await p.waitForSelector('text=waiting for “Vasu”');await p.evaluate(()=>hear('hey Vasu play a song',true));await p.waitForTimeout(200);assert.equal((await lives()).at(-1),'play a song');
+ await p.click('.v-mic');await p.click('text=Turn off');await p.waitForSelector('text=waiting for “Vasu”',{state:'detached'});await p.click('nav button:nth-child(3)');await p.uncheck('.v-check input');await p.reload();await p.waitForSelector('.v-mic');await p.waitForTimeout(300);assert.equal(await p.locator('text=waiting for').count(),0);console.log('wakes by name, keeps nothing else, can be switched off');
  // proxy refuses
  const r=await p.evaluate(async()=>{const f=(m,u,h)=>fetch(u,{method:m,headers:h}).then(r=>r.status);return [await f('GET','/api/config',{}),await f('GET','/api/devices',{'X-Vasu':'1'}),await f('DELETE','/api/conversations/..%2Fdevices',{'X-Vasu':'1'}),await f('POST','/api/pair',{'X-Vasu':'1'})]});assert.deepEqual(r,[403,404,404,404]);console.log('proxy refuses',r.join());
  // removed

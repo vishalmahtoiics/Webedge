@@ -1,9 +1,9 @@
 import { CANNOT, browserTask, opened, waiting, type BrowserTask } from './browser-tools';
 import * as api from './api';
-import { Listener } from './listener';
+import { canWait, Listener, MIC_REFUSED, NO_MIC } from './listener';
 import { Speaker } from './speaker';
 import type { ActionNote, Device, DeviceConfig, Incoming, SavedMessage } from './types';
-import { isBargeIn, isEcho, isStop, spokenAnswer } from './words';
+import { afterName, isBargeIn, isEcho, isStop, spokenAnswer } from './words';
 
 export type ChatMessage = {
   key: string;
@@ -23,7 +23,10 @@ export type State = {
   devices: Device[];
   conversationId: string | null;
   messages: ChatMessage[];
-  voice: 'off' | 'starting' | 'on';
+  /** Waiting: the microphone is on, but only the assistant's name does anything. */
+  voice: 'off' | 'waiting' | 'starting' | 'on';
+  /** Whether it goes on listening for its name. Null when this browser can't. */
+  wake: boolean | null;
   thinking: boolean;
   speaking: boolean;
   /** Words as they are being heard. */
@@ -39,6 +42,10 @@ type Turn = { id: string; speak: boolean };
 const POLL_MS = 20_000;
 /** How often to ask whether another device has done its part of a reply. */
 const RESUME_MS = 3000;
+/** A conversation this quiet is over: it goes back to waiting for its name. */
+const SLEEP_MS = 30_000;
+const RETRY_MS = 10_000;
+const WAKE = 'vasu.wake';
 /** How long after falling silent the recognizer may still report the echo. */
 const ECHO_MS = 1500;
 /**
@@ -66,12 +73,16 @@ export class VasuSession {
   /** The reply that can still be interrupted: it may play on after it is done. */
   private lastTurn: Turn | null = null;
   private quietAt = -Infinity;
+  /** It was just woken by name, and the rest of that sentence is still to come. */
+  private woken = false;
+  private sleep: ReturnType<typeof setTimeout> | null = null;
   private interruptedAt = -Infinity;
   private readonly speaker: Speaker;
 
   constructor(config: DeviceConfig) {
     this.state = {
       connection: 'online', config, devices: [], conversationId: null, messages: [], voice: 'off',
+      wake: canWait() ? localStorage.getItem(WAKE) !== 'off' : null,
       thinking: false, speaking: false, hearing: '', confirm: null, notice: null, historyVersion: 0,
     };
     this.speaker = new Speaker(
@@ -79,6 +90,7 @@ export class VasuSession {
       api.speech,
       () => {
         if (!this.speaker.speaking) this.quietAt = performance.now();
+        this.stayAwake();
         this.set({ speaking: this.speaker.speaking });
       },
     );
@@ -105,6 +117,7 @@ export class VasuSession {
     document.addEventListener('visibilitychange', this.whenVisible);
     void this.send({ type: 'hello', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     void this.sync();
+    void this.waitIfAllowed();
   }
 
   close(): void {
@@ -264,7 +277,7 @@ export class VasuSession {
     if (this.turn || this.speaker.speaking) this.interrupt();
 
     // Typing in the middle of a spoken conversation does not end it.
-    const turn: Turn = { id: crypto.randomUUID(), speak: this.listener !== null };
+    const turn: Turn = { id: crypto.randomUUID(), speak: this.state.voice === 'on' };
     this.turn = turn;
     this.lastTurn = turn;
     this.speaker.begin(turn.id);
@@ -394,37 +407,111 @@ export class VasuSession {
 
   // ── Voice ──
 
+  /** Tapped to talk. */
   async startVoice(): Promise<void> {
-    if (this.listener || this.state.connection !== 'online') return;
+    if (this.state.connection !== 'online' || this.state.voice === 'on' || this.state.voice === 'starting') return;
     this.speaker.unlock();
-    this.set({ voice: 'starting', notice: null, hearing: '' });
+    this.set({ notice: null, hearing: '' });
+    if (this.state.voice === 'waiting' && this.listener) {
+      this.set({ voice: 'on' });
+      return this.stayAwake();
+    }
+    this.set({ voice: 'starting' });
+    if (!(await this.listen())) return;
+    this.set({ voice: 'on' });
+    this.stayAwake();
+  }
 
+  /** Tapped to stop talking. */
+  endVoice(): void {
+    if (this.state.wake && this.listener) this.rest();
+    else this.stopVoice();
+  }
+
+  /** Turns the microphone off altogether. */
+  stopVoice(): void {
+    const listener = this.listener;
+    this.listener = null;
+    listener?.stop();
+    this.rest();
+    this.set({ voice: 'off' });
+  }
+
+  setWake(on: boolean): void {
+    if (this.state.wake === null) return;
+    localStorage.setItem(WAKE, on ? 'on' : 'off');
+    this.set({ wake: on });
+    if (!on && this.state.voice === 'waiting') return this.stopVoice();
+    this.speaker.unlock();
+    if (on && this.state.voice === 'off') void this.wait();
+    this.stayAwake();
+  }
+
+  /** Browsers play no sound until the page has been clicked. */
+  readonly unlockSound = () => this.speaker.unlock();
+
+  /** On opening the page: only where the microphone was already allowed, so nothing asks unprompted. */
+  private async waitIfAllowed(): Promise<void> {
+    if (!this.state.wake) return;
+    const permission = await navigator.permissions.query({ name: 'microphone' as PermissionName }).catch(() => null);
+    if (permission?.state === 'granted' && !this.closed && this.state.voice === 'off') await this.wait();
+  }
+
+  private async wait(): Promise<void> {
+    if (this.listener || !this.state.config.enabled || !this.state.config.ready) return;
+    this.set({ voice: 'waiting' });
+    await this.listen();
+  }
+
+  private async listen(): Promise<boolean> {
+    this.listener?.stop();
+    const failed = (problem: string) => {
+      const waiting = this.state.voice === 'waiting';
+      this.stopVoice();
+      if (!waiting || problem === MIC_REFUSED || problem === NO_MIC) return this.set({ notice: problem });
+      // Its speech service was out of reach for a moment. Nobody was talking.
+      setTimeout(() => {
+        if (!this.closed && this.state.wake && this.state.voice === 'off') void this.wait();
+      }, RETRY_MS);
+    };
     const listener = new Listener(this.state.config.language, {
       partial: (text) => this.heardPartial(text),
       final: (text) => this.heardFinal(text),
-      failed: (problem) => {
-        this.stopVoice();
-        this.set({ notice: problem });
-      },
+      failed,
     });
     this.listener = listener;
     try {
       await listener.start();
     } catch (error) {
-      if (this.listener !== listener) return;
-      this.stopVoice();
-      return this.set({ notice: error instanceof Error ? error.message : 'The microphone could not be opened.' });
+      if (this.listener === listener) failed(error instanceof Error ? error.message : 'The microphone could not be opened.');
+      return false;
     }
-    if (this.listener !== listener) return;
-    this.set({ voice: 'on' });
+    return this.listener === listener;
   }
 
-  stopVoice(): void {
-    const listener = this.listener;
-    this.listener = null;
-    listener?.stop();
-    if (this.speaker.speaking || (this.turn?.speak && listener)) this.interrupt();
-    this.set({ voice: 'off', hearing: '' });
+  private wakeUp(): void {
+    this.woken = true;
+    this.speaker.chime();
+    this.set({ voice: 'on', notice: navigator.userActivation?.hasBeenActive === false ? 'Click anywhere on this page once, so the answer can be heard.' : null });
+    this.stayAwake();
+  }
+
+  /** Stops talking and answering, and leaves the microphone as it is. */
+  private rest(): void {
+    if (this.sleep) clearTimeout(this.sleep);
+    this.woken = false;
+    if (this.speaker.speaking || (this.turn?.speak && this.state.voice === 'on')) this.interrupt();
+    this.set({ voice: 'waiting', hearing: '' });
+  }
+
+  private stayAwake(): void {
+    if (this.sleep) clearTimeout(this.sleep);
+    this.sleep = null;
+    if (this.state.voice !== 'on' || !this.state.wake) return;
+    this.sleep = setTimeout(() => {
+      if (this.speaker.speaking || this.turn) this.stayAwake();
+      else this.rest();
+    }, SLEEP_MS);
   }
 
   private get mayBeEcho(): boolean {
@@ -433,14 +520,30 @@ export class VasuSession {
 
   private heardPartial(text: string): void {
     if (!this.listener) return;
+    // Until it hears its name, nothing it hears is kept, shown or sent.
+    const named = afterName(text, this.state.config.assistantName);
+    if (this.state.voice === 'waiting') {
+      if (named === null) return;
+      this.wakeUp();
+    }
     if (this.mayBeEcho && isEcho(text, this.speaker.spoken)) return;
-    this.set({ hearing: text });
+    this.stayAwake();
+    this.set({ hearing: this.woken && named !== null ? named : text });
+    if (this.speaker.speaking && !this.state.confirm && named !== null) return this.interrupt();
     // While it waits for a yes or no, the words may be that answer.
     if (this.speaker.speaking && !this.state.confirm && isBargeIn(text, this.speaker.spoken)) this.interrupt();
   }
 
   private heardFinal(text: string): void {
     if (!this.listener) return;
+    const named = afterName(text, this.state.config.assistantName);
+    if (this.state.voice === 'waiting') {
+      if (named === null) return;
+      this.wakeUp();
+    }
+    const woken = this.woken;
+    this.woken = false;
+    this.stayAwake();
     this.set({ hearing: '' });
     if (this.state.confirm) {
       const answer = spokenAnswer(text, this.speaker.spoken);
@@ -451,7 +554,12 @@ export class VasuSession {
       if (this.turn || this.speaker.speaking) this.interrupt();
       return;
     }
-    this.say(text, 'voice');
+    // Only the name: it is listening now, and there is nothing to answer yet.
+    if (named === '') {
+      if (this.turn || this.speaker.speaking) this.interrupt();
+      return;
+    }
+    this.say(woken && named !== null ? named : text, 'voice');
   }
 }
 

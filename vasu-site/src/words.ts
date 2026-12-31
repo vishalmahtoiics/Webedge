@@ -15,6 +15,20 @@ export function isEcho(heard: string, spoken: string): boolean {
   return words.filter((w) => said.has(w)).length / words.length >= 0.7;
 }
 
+/** How recognizers write "Vasu", in either script. */
+const VASU = new Set(['vasu', 'vaasu', 'vasoo', 'vassu', 'vasuji', 'wasu', 'waasu', 'basu', 'baasu', 'वासु', 'वासू', 'वसु', 'वसू', 'बासु', 'बसु', 'वासुजी']);
+
+/** What was said after the assistant's name, or null when it was not named. */
+export function afterName(heard: string, name: string): string | null {
+  const own = normalize(name).join(' ');
+  const words = heard.trim().split(/\s+/);
+  const at = words.findIndex((word) => {
+    const said = normalize(word).join(' ');
+    return said !== '' && (said === own || (VASU.has(own) && VASU.has(said)));
+  });
+  return at < 0 ? null : words.slice(at + 1).join(' ');
+}
+
 const STOP = new Set(['stop', 'wait', 'quiet', 'ruko', 'ruk jao', 'bas', 'chup', 'रुको', 'रुक जाओ', 'बस', 'चुप']);
 const YES = new Set([
   'yes', 'yeah', 'yep', 'yes please', 'sure', 'ok', 'okay', 'approve', 'go ahead', 'send it', 'do it',

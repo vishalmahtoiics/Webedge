@@ -42,6 +42,23 @@ export class Speaker {
     void this.context.resume();
   }
 
+  /** A short rising note: it heard its name. Silent until the page has been clicked. */
+  chime(): void {
+    const { context } = this;
+    if (context?.state !== 'running') return;
+    const tone = context.createOscillator();
+    const volume = context.createGain();
+    const now = context.currentTime;
+    tone.frequency.setValueAtTime(620, now);
+    tone.frequency.exponentialRampToValueAtTime(930, now + 0.12);
+    volume.gain.setValueAtTime(0.0001, now);
+    volume.gain.exponentialRampToValueAtTime(0.12, now + 0.03);
+    volume.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    tone.connect(volume).connect(context.destination);
+    tone.start(now);
+    tone.stop(now + 0.24);
+  }
+
   begin(turnId: string): void {
     this.stop();
     this.turnId = turnId;
@@ -158,19 +175,24 @@ export class Speaker {
 const FEMALE = /female|woman|swara|neerja|heera|kalpana|lekha|veena|samantha|zira|aria|jenny|sonia|google (हिन्दी|uk english female|us english)/i;
 const MALE = /\bmale|\bman\b|madhur|prabhat|ravi|hemant|rishi|daniel|david|guy|ryan|google uk english male/i;
 
-/** The browser does not say a voice's gender, so its name has to. */
+/** Edge's online voices sound like a person. Most installed ones do not. */
+const NATURAL = [/natural|online|neural|premium|enhanced/i, /google/i];
+
+/** The best-sounding voice of the right gender. The browser does not say a voice's gender, so its name has to. */
 function pickVoice(text: string, gender: string): SpeechSynthesisVoice | null {
-  const languages = /\p{Script=Devanagari}/u.test(text) ? ['hi'] : ['en-IN', 'en'];
+  const isMale = (v: SpeechSynthesisVoice) => MALE.test(v.name) && !/female|woman/i.test(v.name);
+  const fits = (v: SpeechSynthesisVoice) => (gender === 'MALE' ? isMale(v) : gender === 'FEMALE' ? FEMALE.test(v.name) && !isMale(v) : true);
+  const quality = (v: SpeechSynthesisVoice) => {
+    const rank = NATURAL.findIndex((name) => name.test(v.name));
+    return rank < 0 ? NATURAL.length : rank;
+  };
   const voices = window.speechSynthesis.getVoices();
-  const wanted = gender === 'FEMALE' ? FEMALE : gender === 'MALE' ? MALE : null;
-  for (const language of languages) {
-    const fits = voices.filter((v) => v.lang.replace('_', '-').startsWith(language));
-    const match = wanted && fits.find((v) => wanted.test(v.name) && !(wanted === FEMALE && /\bmale\b/i.test(v.name)));
-    if (match) return match;
-  }
-  for (const language of languages) {
-    const any = voices.find((v) => v.lang.replace('_', '-').startsWith(language));
-    if (any) return any;
+  const languages = /\p{Script=Devanagari}/u.test(text) ? ['hi'] : ['en-IN', 'en'];
+  for (const wanted of [fits, () => true]) {
+    for (const language of languages) {
+      const found = voices.filter((v) => v.lang.replace('_', '-').startsWith(language) && wanted(v)).sort((a, b) => quality(a) - quality(b));
+      if (found[0]) return found[0];
+    }
   }
   return null;
 }

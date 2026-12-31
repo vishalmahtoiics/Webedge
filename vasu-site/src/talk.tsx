@@ -24,7 +24,7 @@ export function Talk({ initial }: { initial: DeviceConfig }) {
   }, [session]);
 
   return (
-    <div className="v-app" data-view={view}>
+    <div className="v-app" data-view={view} onPointerDown={session.unlockSound}>
       <nav aria-label="Assistant">
         {VIEWS.map(([key, label, Icon]) => (
           <button key={key} type="button" aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>
@@ -38,7 +38,7 @@ export function Talk({ initial }: { initial: DeviceConfig }) {
         {view === 'history' ? (
           <History version={state.historyVersion} current={state.conversationId} open={(id) => { setView('talk'); void session.openConversation(id); }} />
         ) : null}
-        {view === 'settings' ? <Settings state={state} /> : null}
+        {view === 'settings' ? <Settings session={session} state={state} /> : null}
       </section>
     </div>
   );
@@ -46,14 +46,14 @@ export function Talk({ initial }: { initial: DeviceConfig }) {
 
 const CONNECTION: Record<State['connection'], string> = {
   connecting: 'Connecting…',
-  online: 'WebEdge connected',
+  online: '',
   offline: 'Reconnecting…',
   signedOut: 'Signed out',
 };
 
 function Stage({ session, state }: { session: VasuSession; state: State }) {
   const { config, connection, voice } = state;
-  const on = voice !== 'off';
+  const on = voice === 'on' || voice === 'starting';
   const mood: OrbMood = state.speaking ? 'speaking' : state.thinking ? 'thinking' : voice === 'on' ? 'listening' : 'idle';
   const online = state.devices.filter((d) => d.online).length;
 
@@ -66,13 +66,19 @@ function Stage({ session, state }: { session: VasuSession; state: State }) {
     : state.thinking ? ['Thinking', '']
     : voice === 'starting' ? ['One moment', 'Opening the microphone']
     : on ? ['Listening', 'Go ahead, I can hear you']
-    : [`Hello, ${config.preferredName ?? config.ownerName.split(' ')[0]}`, 'Tap the microphone and we’ll talk'];
+    : [`Hello, ${config.preferredName ?? config.ownerName.split(' ')[0]}`, voice === 'waiting' ? `Say “${config.assistantName}”, or tap the microphone` : 'Tap the microphone and we’ll talk'];
 
   return (
     <section className="v-stage" aria-label="Voice">
       <header>
-        <span className="v-dot" data-on={connection === 'online'}>{CONNECTION[connection]}</span>
-        <span>{[config.persona?.name, online > 0 && `${online} ${online === 1 ? 'device' : 'devices'} online`].filter(Boolean).join(' · ')}</span>
+        {connection !== 'online' ? <span className="v-dot">{CONNECTION[connection]}</span>
+        : voice === 'waiting' ? (
+          <span className="v-dot" data-on="true">
+            Microphone on, waiting for “{config.assistantName}”
+            <button type="button" className="v-link" onClick={() => session.stopVoice()}>Turn off</button>
+          </span>
+        ) : on ? <span className="v-dot" data-on="true">Microphone on</span> : <span />}
+        <span>{online > 0 ? `${online} ${online === 1 ? 'device' : 'devices'} online` : ''}</span>
       </header>
       <Orb mood={mood} level={session.level} className="v-orb" />
       <div className="v-status" role="status">
@@ -101,7 +107,7 @@ function Stage({ session, state }: { session: VasuSession; state: State }) {
         <button
           type="button" className="v-mic" data-on={on} aria-label={on ? 'Stop talking' : 'Start talking'}
           disabled={!on && (connection !== 'online' || !config.enabled || !config.ready)}
-          onClick={() => (on ? session.stopVoice() : void session.startVoice())}
+          onClick={() => (on ? session.endVoice() : void session.startVoice())}
         >
           {on ? <StopIcon /> : <MicIcon />}
         </button>
@@ -233,7 +239,7 @@ function History({ version, current, open }: { version: number; current: string 
   );
 }
 
-function Settings({ state }: { state: State }) {
+function Settings({ session, state }: { session: VasuSession; state: State }) {
   const { config, devices } = state;
   const [problem, setProblem] = useState<string | null>(null);
   const act = async (action: Promise<Result<unknown>>, then?: () => void) => {
@@ -267,6 +273,15 @@ function Settings({ state }: { state: State }) {
         ))}
       </ul>
       <h2>Voice and privacy</h2>
+      {state.wake !== null ? (
+        <label className="v-check">
+          <input type="checkbox" checked={state.wake} onChange={(e) => session.setWake(e.target.checked)} />
+          <span>
+            <strong>Wake up when I say “{config.assistantName}”</strong>
+            Keeps the microphone on while this page is open. What it hears before its name is not kept or sent to the panel.
+          </span>
+        </label>
+      ) : null}
       <p>
         While the microphone is on, your browser writes down what you say. Some browsers, Chrome included, use their
         maker’s online service for this. The text is kept in your history.

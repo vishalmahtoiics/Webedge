@@ -1,5 +1,15 @@
-const MIC_REFUSED = 'The microphone is blocked. Allow it for this site in your browser, then try again.';
-const NO_MIC = 'No microphone was found.';
+export const MIC_REFUSED = 'The microphone is blocked. Allow it for this site in your browser, then try again.';
+export const NO_MIC = 'No microphone was found.';
+
+/**
+ * Whether it may keep listening for its name. Not on phones and tablets: their
+ * recognizers stop at every silence, and Android's beeps each time it starts.
+ * The Android app is for those.
+ */
+export const canWait = (): boolean =>
+  recognitionClass() !== undefined &&
+  !/Android|iPhone|iPad/i.test(navigator.userAgent) &&
+  !(/Mac OS/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 type Recognition = {
   lang: string;
