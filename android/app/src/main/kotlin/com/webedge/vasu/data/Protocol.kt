@@ -143,16 +143,17 @@ sealed interface ServerEvent {
     data class TurnStarted(val turnId: String, val conversationId: String?) : ServerEvent
     data class TurnDelta(val turnId: String, val text: String) : ServerEvent
     data class TurnDone(val turnId: String, val messageId: String?, val text: String, val interrupted: Boolean) : ServerEvent
-    /** Say this with the device's own voice. */
-    data class Speak(val turnId: String, val index: Int, val text: String) : ServerEvent
+    /** `cloud`: the panel can fetch this one as sound. Otherwise it is for the device's own voice. */
+    data class Speak(val turnId: String, val index: Int, val text: String, val cloud: Boolean = false) : ServerEvent
     data class AudioBegin(val turnId: String, val index: Int, val text: String, val sampleRate: Int) : ServerEvent
     data class AudioEnd(val turnId: String, val index: Int) : ServerEvent
     data class Failed(val code: String, val message: String, val turnId: String?) : ServerEvent
     data class Notice(val message: String) : ServerEvent
     data class ConfirmRequest(val turnId: String, val callId: String, val capability: String, val summary: String, val expiresInMs: Long) : ServerEvent
     data class ConfirmWithdrawn(val callId: String) : ServerEvent
-    data class Call(val call: ToolCall) : ServerEvent
-    data object ListenStarted : ServerEvent
+    data class Call(val call: ToolCall, val turnId: String? = null) : ServerEvent
+    /** Another of the owner's devices is doing something for this turn. */
+    data class Waiting(val turnId: String) : ServerEvent
     data class ListenStopped(val problem: String?) : ServerEvent
     data class HeardPartial(val text: String) : ServerEvent
     data class HeardFinal(val text: String) : ServerEvent
@@ -181,20 +182,15 @@ fun parseEvent(raw: String): ServerEvent? = runCatching {
         "turn.started" -> ServerEvent.TurnStarted(s("turnId"), opt("conversationId"))
         "turn.delta" -> ServerEvent.TurnDelta(s("turnId"), s("text"))
         "turn.done" -> ServerEvent.TurnDone(s("turnId"), opt("messageId"), s("text"), o["interrupted"]?.jsonPrimitive?.booleanOrNull ?: false)
-        "speak" -> ServerEvent.Speak(s("turnId"), n("index"), s("text"))
-        "audio.begin" -> ServerEvent.AudioBegin(s("turnId"), n("index"), s("text"), n("sampleRate"))
-        "audio.end" -> ServerEvent.AudioEnd(s("turnId"), n("index"))
+        "speak" -> ServerEvent.Speak(s("turnId"), n("index"), s("text"), o["cloud"]?.jsonPrimitive?.booleanOrNull ?: false)
         "error" -> ServerEvent.Failed(s("code"), s("message"), opt("turnId"))
         "notice" -> ServerEvent.Notice(s("message"))
         "confirm.request" -> ServerEvent.ConfirmRequest(s("turnId"), s("callId"), s("capability"), s("summary"), n("expiresInMs").toLong())
-        "confirm.withdrawn" -> ServerEvent.ConfirmWithdrawn(s("callId"))
         "tool.call" -> ServerEvent.Call(
             ToolCall(s("callId"), s("name"), o["args"]?.jsonObject ?: JsonObject(emptyMap()), o.getValue("approved").jsonPrimitive.boolean, opt("requestedBy")),
+            opt("turnId"),
         )
-        "listen.started" -> ServerEvent.ListenStarted
-        "listen.stopped" -> ServerEvent.ListenStopped(opt("problem"))
-        "heard.partial" -> ServerEvent.HeardPartial(s("text"))
-        "heard.final" -> ServerEvent.HeardFinal(s("text"))
+        "turn.waiting" -> ServerEvent.Waiting(s("turnId"))
         "nearby.started" -> ServerEvent.NearbyStarted(s("conversationId"), o.getValue("cloud").jsonPrimitive.boolean)
         "nearby.state" -> ServerEvent.NearbyState(s("state") == "paused")
         "nearby.segment" -> ServerEvent.NearbySegment(s("id"), opt("speaker"), s("text"))
@@ -207,15 +203,8 @@ fun parseEvent(raw: String): ServerEvent? = runCatching {
     }
 }.getOrNull()
 
-/** One piece of spoken audio: [4 bytes of the turn id][2 bytes sentence][PCM16]. */
+/** One piece of spoken audio: 16-bit mono PCM. `turnHead` says which reply it belongs to. */
 class AudioFrame(val turnHead: String, val index: Int, val pcm: ByteArray)
-
-fun parseAudioFrame(bytes: ByteArray): AudioFrame? {
-    if (bytes.size < 6) return null
-    val head = bytes.take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    val index = ((bytes[4].toInt() and 0xff) shl 8) or (bytes[5].toInt() and 0xff)
-    return AudioFrame(head, index, bytes.copyOfRange(6, bytes.size))
-}
 
 fun turnHead(turnId: String) = turnId.replace("-", "").take(8).lowercase()
 

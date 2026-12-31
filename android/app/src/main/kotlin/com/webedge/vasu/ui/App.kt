@@ -63,7 +63,7 @@ interface Actions {
 fun App(app: VasuApp, pairing: PairingLink?) {
     val session = app.session
     val state by session.state.collectAsStateWithLifecycle()
-    if (!state.paired) return PairScreen(pairing, state.notice, app::pair)
+    if (!state.paired) return Surface(Modifier.fillMaxSize(), color = Hue.night) { PairScreen(pairing, state.notice, app::pair) }
 
     var afterMic by rememberSaveable { mutableStateOf("") }
     val context = LocalContext.current

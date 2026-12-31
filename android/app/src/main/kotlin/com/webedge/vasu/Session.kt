@@ -127,7 +127,7 @@ class Session(
     private var emptyInARow = 0
     private var spokeUntil = 0L
     private val gate = SpeechGate(Microphone.FRAME_MS)
-    /** Cloud: the panel has a transcriber open for this device. */
+    /** The voice service is listening for this device. */
     private var cloudOpen = false
     private var opening: Job? = null
 
@@ -584,8 +584,8 @@ class Session(
                 settle()
             }
             is ServerEvent.Call -> perform(event.call)
+            is ServerEvent.Waiting -> Unit
 
-            ServerEvent.ListenStarted -> Unit
             is ServerEvent.ListenStopped -> {
                 cloudOpen = false
                 if (event.problem != null) notify(event.problem)

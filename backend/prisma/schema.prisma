@@ -136,13 +136,6 @@ model AdminUser {
 
   refreshTokens RefreshToken[]
 
-  assistantProfile       AssistantProfile?
-  assistantDevices       AssistantDevice[]
-  assistantPairingCodes  AssistantPairingCode[]
-  assistantConversations AssistantConversation[]
-  assistantMemories      AssistantMemory[]
-  assistantUsage         AssistantUsage[]
-
   @@index([status])
   @@map("admin_users")
 }
@@ -370,7 +363,7 @@ model DiscoveredResource {
   expiresAt DateTime?
 
   /// The provider's payload, as received.
-  raw    Json
+  raw Json
   /// Which target fields a key was found for. Absent ones are the mapping's gaps.
   mapped String[] @default([])
 
@@ -487,11 +480,11 @@ model DnsRecord {
   domainId String @db.Uuid
   domain   Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 
-  type  DnsRecordType
+  type     DnsRecordType
   /// '@' for the zone apex, otherwise a relative label such as 'www'.
-  name  String
-  value String
-  ttl   Int           @default(3600)
+  name     String
+  value    String
+  ttl      Int           @default(3600)
 
   /// MX and SRV.
   priority Int?
@@ -603,13 +596,13 @@ model Invoice {
   /// CGST_SGST | IGST | ZERO_RATED
   taxKind           String
 
-  subtotalInPaise Int
-  discountInPaise Int @default(0)
-  cgstInPaise     Int @default(0)
-  sgstInPaise     Int @default(0)
-  igstInPaise     Int @default(0)
-  roundOffInPaise Int @default(0)
-  totalInPaise    Int
+  subtotalInPaise  Int
+  discountInPaise  Int @default(0)
+  cgstInPaise      Int @default(0)
+  sgstInPaise      Int @default(0)
+  igstInPaise      Int @default(0)
+  roundOffInPaise  Int @default(0)
+  totalInPaise     Int
 
   /// Set only on a renewal invoice, and the reason the renewal worker cannot
   /// charge twice for one period. `periodStart` is the subscription's renewal
@@ -622,10 +615,10 @@ model Invoice {
   subscriptionId String?   @db.Uuid
   periodStart    DateTime?
 
-  issuedAt   DateTime?
-  dueAt      DateTime?
-  paidAt     DateTime?
-  voidedAt   DateTime?
+  issuedAt DateTime?
+  dueAt    DateTime?
+  paidAt   DateTime?
+  voidedAt DateTime?
   /// A void invoice keeps its number: GST allows cancellation, never deletion,
   /// because a missing number reads as a gap.
   voidReason String?
@@ -646,15 +639,15 @@ model InvoiceLine {
   invoiceId String  @db.Uuid
   invoice   Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
 
-  description         String
-  sacCode             String
-  quantity            Int
-  unitPriceInPaise    Int
-  gstRateBps          Int
+  description       String
+  sacCode           String
+  quantity          Int
+  unitPriceInPaise  Int
+  gstRateBps        Int
   taxableValueInPaise Int
-  cgstInPaise         Int    @default(0)
-  sgstInPaise         Int    @default(0)
-  igstInPaise         Int    @default(0)
+  cgstInPaise       Int @default(0)
+  sgstInPaise       Int @default(0)
+  igstInPaise       Int @default(0)
 
   @@index([invoiceId])
   @@map("invoice_lines")
@@ -823,11 +816,11 @@ model Mailbox {
   /// crosses a process boundary, and nothing here can recover a password.
   passwordHash String
 
-  displayName   String?
-  quotaMib      Int?
+  displayName String?
+  quotaMib    Int?
   /// Last known usage, from the mail server. Null means never measured, which is
   /// shown as "Not available" rather than as zero.
-  usedMib       Int?
+  usedMib     Int?
   usageSyncedAt DateTime?
 
   isActive Boolean @default(true)
@@ -880,248 +873,4 @@ model Notification {
 
   @@index([customerId, readAt])
   @@map("notifications")
-}
-
-// ───────────────────────────── AI assistant ─────────────────────────────
-//
-// A personal assistant for staff, reached from an Android device paired to
-// their account. Everything personal — devices, conversations, memories — hangs
-// off one AdminUser and is only ever read with that id in the WHERE clause.
-
-enum AssistantCredentialKind {
-  ANTHROPIC
-  OPENAI_COMPATIBLE
-  ELEVENLABS
-}
-
-enum AssistantSpeechEngine {
-  /// The Android device's own recognizer or synthesizer.
-  DEVICE
-  /// The streaming speech service, through WebEdge.
-  CLOUD
-}
-
-enum AssistantConversationKind {
-  CHAT
-  /// A transcript of people talking near the device, with their consent.
-  NEARBY
-}
-
-enum AssistantMessageRole {
-  USER
-  ASSISTANT
-}
-
-enum AssistantUsageKind {
-  LLM
-  TTS
-  STT
-}
-
-/// One row, id 1. Who the assistant is and what it may do.
-model AssistantSettings {
-  id      Int     @id @default(1)
-  enabled Boolean @default(true)
-
-  llmProvider     AssistantCredentialKind @default(ANTHROPIC)
-  model           String                  @default("claude-opus-5-6")
-  /// Null sends no effort parameter at all, for models that reject it.
-  effort          String?                 @default("low")
-  maxOutputTokens Int                     @default(16000)
-  /// Null is no limit. Counted per person, per rolling 24 hours.
-  dailyTurnLimit  Int?                    @default(500)
-  historyMessages Int                     @default(40)
-
-  assistantName    String   @default("Vasu")
-  /// Other spellings a recognizer may write the name as.
-  nameAliases      String[] @default(["vasoo", "wasu", "वासु", "वसु"])
-  systemPrompt     String   @default("")
-  defaultPersonaId String?  @db.Uuid
-
-  sttEngine AssistantSpeechEngine @default(DEVICE)
-  ttsEngine AssistantSpeechEngine @default(DEVICE)
-  sttModel  String                @default("scribe_v3_live")
-  ttsModel  String                @default("eleven_flash_v2_5")
-  /// BCP 47 tag, or null to let the recognizer decide.
-  language  String?               @default("en-IN")
-
-  nearbyEnabled Boolean @default(true)
-
-  /// { [capability key]: { enabled, confirm } }. Absent keys use the catalogue.
-  capabilities Json @default("{}")
-
-  updatedAt DateTime @updatedAt
-
-  @@map("assistant_settings")
-}
-
-/// API keys, encrypted exactly as provider credentials are. At most one per
-/// kind: adding a second replaces the first.
-model AssistantCredential {
-  id         String                  @id @default(uuid()) @db.Uuid
-  kind       AssistantCredentialKind @unique
-  /// Only for OPENAI_COMPATIBLE. Lives beside the key rather than in settings,
-  /// because whoever can change where a key is sent can read the key.
-  baseUrl    String?
-  ciphertext String
-  iv         String
-  authTag    String
-  keyVersion String
-  lastFour   String?
-
-  lastVerifiedAt DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-
-  @@map("assistant_credentials")
-}
-
-model AssistantPersona {
-  id          String  @id @default(uuid()) @db.Uuid
-  name        String  @unique
-  description String  @default("")
-  prompt      String
-  /// FEMALE | MALE | NEUTRAL. Also picks the on-device voice.
-  voiceGender String  @default("NEUTRAL")
-  /// The cloud voice. Null means this persona speaks with the device's voice.
-  voiceId     String?
-  stability   Float   @default(0.5)
-  style       Float   @default(0)
-  speed       Float   @default(1)
-  pitch       Float   @default(1)
-  isActive    Boolean @default(true)
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  profiles AssistantProfile[]
-
-  @@map("assistant_personas")
-}
-
-/// One person's own choices, synchronized across their devices.
-model AssistantProfile {
-  adminUserId   String            @id @db.Uuid
-  adminUser     AdminUser         @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  preferredName String?
-  personaId     String?           @db.Uuid
-  persona       AssistantPersona? @relation(fields: [personaId], references: [id], onDelete: SetNull)
-  updatedAt     DateTime          @updatedAt
-
-  @@map("assistant_profiles")
-}
-
-model AssistantPairingCode {
-  id          String    @id @default(uuid()) @db.Uuid
-  codeHash    String    @unique
-  adminUserId String    @db.Uuid
-  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  expiresAt   DateTime
-  usedAt      DateTime?
-  createdAt   DateTime  @default(now())
-
-  @@index([adminUserId])
-  @@map("assistant_pairing_codes")
-}
-
-/// A paired device. Its token is stored hashed and opens the assistant and
-/// nothing else in the panel.
-model AssistantDevice {
-  id          String    @id @default(uuid()) @db.Uuid
-  adminUserId String    @db.Uuid
-  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  tokenHash   String    @unique
-  name        String
-  model       String?
-  formFactor  String?
-  osVersion   String?
-  appVersion  String?
-  /// What the device last reported about its own Android permissions.
-  permissions Json      @default("{}")
-  lastSeenAt  DateTime?
-  revokedAt   DateTime?
-  createdAt   DateTime  @default(now())
-
-  conversations AssistantConversation[]
-  usage         AssistantUsage[]
-
-  @@index([adminUserId, revokedAt])
-  @@map("assistant_devices")
-}
-
-model AssistantConversation {
-  id          String                    @id @default(uuid()) @db.Uuid
-  adminUserId String                    @db.Uuid
-  adminUser   AdminUser                 @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  deviceId    String?                   @db.Uuid
-  device      AssistantDevice?          @relation(fields: [deviceId], references: [id], onDelete: SetNull)
-  kind        AssistantConversationKind @default(CHAT)
-  title       String
-  summary     String?
-  keyPoints   String[]                  @default([])
-  /// NEARBY only: when the owner confirmed that everyone present agreed.
-  consentAt   DateTime?
-  endedAt     DateTime?
-
-  lastMessageAt DateTime @default(now())
-  createdAt     DateTime @default(now())
-
-  messages AssistantMessage[]
-
-  @@index([adminUserId, lastMessageAt])
-  @@map("assistant_conversations")
-}
-
-model AssistantMessage {
-  id             String                @id @default(uuid()) @db.Uuid
-  conversationId String                @db.Uuid
-  conversation   AssistantConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  role           AssistantMessageRole
-  content        String
-  /// NEARBY only, as separated by the recognizer: "speaker_0".
-  speaker        String?
-  /// "voice" or "text".
-  inputMode      String?
-  /// The person spoke over the reply. `content` holds what was actually said.
-  interrupted    Boolean               @default(false)
-  /// [{ name, summary, outcome }] — what was done, never what was read.
-  actions        Json?
-  createdAt      DateTime              @default(now())
-
-  @@index([conversationId, createdAt])
-  @@map("assistant_messages")
-}
-
-model AssistantMemory {
-  id          String    @id @default(uuid()) @db.Uuid
-  adminUserId String    @db.Uuid
-  adminUser   AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  content     String
-  createdAt   DateTime  @default(now())
-
-  @@index([adminUserId, createdAt])
-  @@map("assistant_memories")
-}
-
-/// One row per upstream call. Units are what the provider reports; there is no
-/// price here, because prices change and a stored guess would look like a bill.
-model AssistantUsage {
-  id           String             @id @default(uuid()) @db.Uuid
-  adminUserId  String             @db.Uuid
-  adminUser    AdminUser          @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
-  deviceId     String?            @db.Uuid
-  device       AssistantDevice?   @relation(fields: [deviceId], references: [id], onDelete: SetNull)
-  kind         AssistantUsageKind
-  model        String
-  inputTokens  Int                @default(0)
-  cachedTokens Int                @default(0)
-  outputTokens Int                @default(0)
-  characters   Int                @default(0)
-  audioSeconds Float              @default(0)
-  ok           Boolean            @default(true)
-  createdAt    DateTime           @default(now())
-
-  @@index([createdAt])
-  @@index([adminUserId, kind, createdAt])
-  @@map("assistant_usage")
 }

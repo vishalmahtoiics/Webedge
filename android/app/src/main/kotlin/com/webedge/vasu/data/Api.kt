@@ -85,7 +85,7 @@ class Api(private val http: OkHttpClient) {
     }
 
     private fun url(server: String, vararg path: String): HttpUrl =
-        server.toHttpUrl().newBuilder().addPathSegments("api/v1/assistant").apply { path.forEach { addPathSegment(it) } }.build()
+        server.toHttpUrl().newBuilder().addPathSegments("api/assistant").apply { path.forEach { addPathSegment(it) } }.build()
 
     private suspend fun send(url: HttpUrl, link: Link?, method: String = "GET", body: JsonObject? = null): String =
         withContext(Dispatchers.IO) {

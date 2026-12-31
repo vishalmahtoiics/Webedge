@@ -44,6 +44,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -222,7 +228,14 @@ private fun Composer(state: UiState, send: (String) -> Unit) {
     }
     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
-            draft, { draft = it }, Modifier.weight(1f), placeholder = { Text("Message ${state.config.assistantName}", color = Hue.muted) },
+            draft, { draft = it },
+            // A real keyboard has no Send action, so Enter would only add a line.
+            Modifier.weight(1f).onPreviewKeyEvent {
+                val enter = it.key == Key.Enter && !it.isShiftPressed
+                if (enter && it.type == KeyEventType.KeyDown) submit()
+                enter
+            },
+            placeholder = { Text("Message ${state.config.assistantName}", color = Hue.muted) },
             shape = RoundedCornerShape(26.dp), maxLines = 5,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { submit() }),
