@@ -37,6 +37,8 @@ export type State = {
 type Turn = { id: string; speak: boolean };
 /** Changes made on other devices are looked for this often, while the page is in view. */
 const POLL_MS = 20_000;
+/** How often to ask whether another device has done its part of a reply. */
+const RESUME_MS = 3000;
 /** How long after falling silent the recognizer may still report the echo. */
 const ECHO_MS = 1500;
 /**
@@ -55,6 +57,8 @@ export class VasuSession {
   private cursor: string | null = null;
   private looks = 0;
   private listener: Listener | null = null;
+  /** What the current reply does next if nothing happens: ask again, or give up on an approval. */
+  private later: ReturnType<typeof setTimeout> | null = null;
   /** Requests whose answer is still coming, for the reply being generated. */
   private streams = 0;
   /** The reply being generated. */
@@ -72,7 +76,7 @@ export class VasuSession {
     };
     this.speaker = new Speaker(
       () => this.state.config.persona,
-      (text) => (this.state.config.textToSpeech === 'cloud' ? api.speech(text) : Promise.resolve(null)),
+      api.speech,
       () => {
         if (!this.speaker.speaking) this.quietAt = performance.now();
         this.set({ speaking: this.speaker.speaking });
@@ -105,6 +109,7 @@ export class VasuSession {
 
   close(): void {
     this.closed = true;
+    this.stopWaiting();
     window.removeEventListener('online', this.reconnectNow);
     document.removeEventListener('visibilitychange', this.whenVisible);
     if (this.timer) clearTimeout(this.timer);
@@ -177,13 +182,19 @@ export class VasuSession {
     // Another reply has taken over, and counts its own.
     if (this.closed || this.turn !== turn) return;
     this.streams--;
-    // A question to the person leaves the reply open with nothing on its way.
-    if (!turn || (result.ok && (this.streams > 0 || this.state.confirm))) return;
+    // An approval, or another device's work, leaves the reply open with nothing on its way.
+    if (!turn || (result.ok && (this.streams > 0 || this.later))) return;
     this.failed(turn.id, result.ok ? 'The connection dropped before the reply was finished.' : result.message);
     if (this.state.connection === 'offline') void this.sync();
   }
 
+  private stopWaiting(): void {
+    if (this.later) clearTimeout(this.later);
+    this.later = null;
+  }
+
   private failed(turnId: string, notice: string): void {
+    this.stopWaiting();
     this.turn = null;
     this.set({
       thinking: false, confirm: null, notice,
@@ -207,12 +218,24 @@ export class VasuSession {
       case 'turn.done':
         return this.finished(message);
       case 'speak':
-        return this.speaker.say(message.turnId, message.index, message.text);
+        return this.speaker.say(message.turnId, message.index, message.text, message.cloud);
+      case 'turn.waiting':
+        if (message.turnId !== this.turn?.id) return;
+        this.later = setTimeout(() => {
+          this.later = null;
+          void this.advance({ type: 'turn.resume', turnId: message.turnId });
+        }, RESUME_MS);
+        return;
 
       case 'confirm.request':
-        return this.set({ confirm: { callId: message.callId, summary: message.summary } });
+        this.set({ confirm: { callId: message.callId, summary: message.summary } });
+        // A yes after this counts as a no, so it must not look like a yes.
+        this.later = setTimeout(() => this.answer(false), message.expiresInMs);
+        return;
       case 'confirm.withdrawn':
-        if (this.state.confirm?.callId === message.callId) this.set({ confirm: null });
+        if (this.state.confirm?.callId !== message.callId) return;
+        this.stopWaiting();
+        this.set({ confirm: null });
         return;
       case 'tool.call':
         return this.runTool(message);
@@ -261,6 +284,7 @@ export class VasuSession {
     const turn = this.turn ?? this.lastTurn;
     const heard = this.speaker.stop();
     this.interruptedAt = performance.now();
+    this.stopWaiting();
     if (turn) void this.send({ type: 'turn.cancel', turnId: turn.id, ...(turn.speak ? { heard } : {}) });
     this.turn = null;
     this.lastTurn = null;
@@ -270,6 +294,7 @@ export class VasuSession {
   answer(approved: boolean): void {
     if (!this.state.confirm) return;
     const { callId } = this.state.confirm;
+    this.stopWaiting();
     this.set({ confirm: null, hearing: '' });
     void this.advance({ type: 'confirm.result', callId, approved });
   }

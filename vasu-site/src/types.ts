@@ -34,7 +34,9 @@ export type Incoming =
   | { type: 'turn.started'; turnId: string; conversationId: string; userMessageId?: string }
   | { type: 'turn.delta'; turnId: string; text: string }
   | { type: 'turn.done'; turnId: string; conversationId: string; messageId?: string | null; text: string; interrupted: boolean }
-  | { type: 'speak'; turnId: string; index: number; text: string }
+  | { type: 'speak'; turnId: string; index: number; text: string; cloud: boolean }
+  /** Another device has to act first. Ask again until the rest arrives. */
+  | { type: 'turn.waiting'; turnId: string }
   | { type: 'confirm.request'; turnId: string; callId: string; capability: string; summary: string; expiresInMs: number }
   | { type: 'confirm.withdrawn'; callId: string }
   | { type: 'tool.call'; callId: string; name: string; args: Record<string, unknown>; approved: boolean; requestedBy: string | null }

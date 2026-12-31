@@ -27,6 +27,9 @@ const P='http://127.0.0.1:4010/api/assistant';const set=b=>fetch(P+'/__set',{met
  // cloud voice
  await set({tts:'cloud',event:{type:'config',config:{...(await (await fetch(P+'/config',{headers:{authorization:'Bearer wed_secret'}})).json()),textToSpeech:'cloud'}}});await p.evaluate(()=>dispatchEvent(new Event('online')));await p.waitForTimeout(300);
  const before=await p.evaluate(()=>uttered.length);await p.click('.v-mic');await until('Listening');await p.evaluate(()=>hear('tell me a story',true));await until('Speaking');await until('Listening');assert.equal(await p.evaluate(()=>uttered.length),before);l=await log();assert.equal(l.filter(x=>x.p==='/speech').length,3);console.log('cloud voice, 3 sentences');await p.click('.v-mic');
+ // another device acts, and an approval nobody answers
+ await p.fill('textarea','lamp on my tablet');await p.keyboard.press('Enter');await p.waitForSelector('text=The tablet did it.',{timeout:9000});
+ await p.fill('textarea','quick note to Ravi');await p.keyboard.press('Enter');await p.waitForSelector('.v-confirm');await p.waitForSelector('text=Okay, not sent.');assert.equal((await log()).filter(x=>x.body?.type==='confirm.result').at(-1).body.approved,false);assert.equal(await p.locator('.v-confirm').count(),0);console.log('waits for a device, unanswered approval is a no');
  // drop
  await p.fill('textarea','drop');await p.keyboard.press('Enter');await p.waitForSelector('.v-notice');console.log('drop:',await p.textContent('.v-notice'));
  // panel down and back

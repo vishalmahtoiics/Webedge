@@ -1,6 +1,6 @@
 import type { DeviceConfig } from './types';
 
-type Sentence = { index: number; text: string; audio: Promise<AudioBuffer | null> | null };
+type Sentence = { index: number; text: string; cloud: boolean; audio: Promise<AudioBuffer | null> | null };
 /** Sentences fetched ahead of the one playing. Each is a request to a shared host. */
 const AHEAD = 2;
 
@@ -26,7 +26,7 @@ export class Speaker {
 
   constructor(
     private readonly persona: () => DeviceConfig['persona'],
-    /** The sentence as audio, or null to use the browser's voice. */
+    /** The sentence as audio, or null when it can't be had. */
     private readonly fetchAudio: (text: string) => Promise<ArrayBuffer | null>,
     private readonly changed: () => void,
   ) {}
@@ -52,10 +52,10 @@ export class Speaker {
     return this.current !== null || this.queue.length > 0;
   }
 
-  say(turnId: string, index: number, text: string): void {
+  say(turnId: string, index: number, text: string, cloud: boolean): void {
     if (this.turnId !== turnId) return;
     this.spoken += ` ${text}`;
-    this.queue.push({ index, text, audio: null });
+    this.queue.push({ index, text, cloud, audio: null });
     this.next();
   }
 
@@ -90,7 +90,7 @@ export class Speaker {
   }
 
   private next(): void {
-    for (const sentence of this.queue.slice(0, AHEAD)) sentence.audio ??= this.load(sentence.text);
+    for (const sentence of this.queue.slice(0, AHEAD)) sentence.audio ??= sentence.cloud ? this.load(sentence.text) : Promise.resolve(null);
     if (!this.current && this.queue.length > 0) {
       const sentence = this.queue.shift()!;
       this.current = sentence;

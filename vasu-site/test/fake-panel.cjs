@@ -20,13 +20,15 @@ http.createServer(async(q,s)=>{let b='';for await(const c of q)b+=c;const u=new 
  if(p==='/live'){s.writeHead(200,{'content-type':'application/x-ndjson'});const o=x=>s.write(JSON.stringify(x)+'\n');
   let mine=turn;const done=(t,a)=>{const id=saved('ASSISTANT',t,a);o({type:'turn.done',turnId:mine.id,conversationId:'c1',messageId:id,text:t,interrupted:false});s.end()};
   if(body.type==='user.message'){mine=turn={id:body.turnId,speak:body.speak};const uid=saved('USER',body.text);o({type:'turn.started',turnId:turn.id,conversationId:'c1',userMessageId:uid});
-   if(/Ravi/.test(body.text)){o({type:'confirm.request',turnId:turn.id,callId:'k1',capability:'x',summary:'Send Ravi on WhatsApp: “I’ll be late”',expiresInMs:6e4});return s.end()}
+   if(/Ravi/.test(body.text)){o({type:'confirm.request',turnId:turn.id,callId:'k1',capability:'x',summary:'Send Ravi on WhatsApp: “I’ll be late”',expiresInMs:/quick/.test(body.text)?600:6e4});return s.end()}
+   if(/lamp/.test(body.text)){mine.asks=0;o({type:'turn.waiting',turnId:mine.id});return s.end()}
    if(/YouTube/.test(body.text)){o({type:'tool.call',callId:'k2',name:'play_media',args:{query:'Arijit Singh'},approved:true,requestedBy:null});return s.end()}
    if(/drop/.test(body.text)){o({type:'turn.delta',turnId:turn.id,text:'Half a'});await wait(100);return s.destroy()}
    const S=['There was a small town by the sea.','Its lamp never went out.','One night a child climbed up.'];
-   for(let i=0;i<3;i++){if(mine.cancelled){o({type:'turn.done',turnId:mine.id,conversationId:'c1',messageId:saved('ASSISTANT',S.slice(0,i).join(' ')),text:S.slice(0,i).join(' '),interrupted:true});return s.end()}o({type:'turn.delta',turnId:mine.id,text:(i?' ':'')+S[i]});if(turn.speak)o({type:'speak',turnId:mine.id,index:i,text:S[i]});await wait(300)}return done(S.join(' '))}
+   for(let i=0;i<3;i++){if(mine.cancelled){o({type:'turn.done',turnId:mine.id,conversationId:'c1',messageId:saved('ASSISTANT',S.slice(0,i).join(' ')),text:S.slice(0,i).join(' '),interrupted:true});return s.end()}o({type:'turn.delta',turnId:mine.id,text:(i?' ':'')+S[i]});if(turn.speak)o({type:'speak',turnId:mine.id,index:i,text:S[i],cloud:cfg.textToSpeech==='cloud'});await wait(300)}return done(S.join(' '))}
   if(body.type==='turn.cancel'){if(turn?.id===body.turnId)turn.cancelled=true;return s.end()}
   if(body.type==='confirm.result'){o({type:'turn.delta',turnId:turn.id,text:body.approved?'Sent.':'Okay, not sent.'});return done(body.approved?'Sent.':'Okay, not sent.',[{name:'x',summary:'Message Ravi',outcome:body.approved?'done':'declined'}])}
+  if(body.type==='turn.resume'){if(++turn.asks<2){o({type:'turn.waiting',turnId:turn.id});return s.end()}return done('The tablet did it.')}
   if(body.type==='tool.result'&&body.callId==='k2')return done('Here are the results.',[{name:'play',summary:'Play “Arijit Singh”',outcome:'done'}]);
   return s.end()}
  j(404,{error:{code:'RESOURCE_NOT_FOUND',message:'none'}})}).listen(4010);
