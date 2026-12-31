@@ -12,6 +12,7 @@ import { AssistantNearbyService } from '../nearby.service';
 import { AssistantSettingsService } from '../settings.service';
 import { AssistantTurnService } from '../turn.service';
 import { AssistantUsageService } from '../usage.service';
+import { deviceTokenFrom } from './browser-credential';
 import { AssistantHub } from './hub';
 import { LiveConnection } from './live-connection';
 
@@ -61,8 +62,8 @@ export class AssistantLiveGateway implements OnApplicationBootstrap, OnApplicati
     const refuse = (status: string) => socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 
     if ((request.url ?? '').split('?')[0] !== LIVE_PATH) return void refuse('404 Not Found');
-    // Header only. A token in a URL ends up in every access log on the way.
-    const raw = /^Bearer (\S+)$/.exec(request.headers.authorization ?? '')?.[1];
+    // Never from the URL: that ends up in every access log on the way.
+    const raw = deviceTokenFrom(request.headers);
     if (!raw || !DeviceTokenService.isDeviceToken(raw)) return void refuse('401 Unauthorized');
 
     try {

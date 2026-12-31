@@ -1,0 +1,48 @@
+/**
+ * Deciding what heard words mean, when the assistant may be hearing itself.
+ *
+ * The microphone stays open while it speaks, so that it can be interrupted.
+ * Browsers cancel the echo of their own audio, but not reliably on a loud
+ * speaker, and not at all for some system voices.
+ */
+const normalize = (text: string) => text.toLowerCase().replace(/['’]/g, '').match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+/** Most of what was heard is in what is being said. */
+export function isEcho(heard: string, spoken: string): boolean {
+  const words = normalize(heard);
+  if (words.length === 0) return true;
+  const said = new Set(normalize(spoken));
+  return words.filter((w) => said.has(w)).length / words.length >= 0.7;
+}
+
+const STOP = new Set(['stop', 'wait', 'quiet', 'ruko', 'ruk jao', 'bas', 'chup', 'रुको', 'रुक जाओ', 'बस', 'चुप']);
+const YES = new Set([
+  'yes', 'yeah', 'yep', 'yes please', 'sure', 'ok', 'okay', 'approve', 'go ahead', 'send it', 'do it',
+  'haan', 'haan ji', 'ha', 'ji haan', 'theek hai', 'thik hai', 'bhej do', 'kar do',
+  'हाँ', 'हां', 'जी हाँ', 'जी हां', 'ठीक है', 'भेज दो', 'कर दो',
+]);
+const NO = new Set([
+  'no', 'nope', 'no thanks', 'dont', 'dont send it', 'dont do it', 'cancel', 'stop',
+  'nahi', 'nahin', 'mat karo', 'mat bhejo', 'rehne do', 'नहीं', 'मत करो', 'मत भेजो', 'रहने दो',
+]);
+
+export const isStop = (heard: string) => STOP.has(normalize(heard).join(' '));
+
+/** Enough to cut the assistant off: a stop word, or two words that are not its own. */
+export function isBargeIn(heard: string, spoken: string): boolean {
+  if (isEcho(heard, spoken)) return false;
+  return isStop(heard) || normalize(heard).length >= 2;
+}
+
+/**
+ * An answer to "may I?", or null when the words are something else.
+ *
+ * Only a whole utterance counts, and a yes that the assistant itself just said
+ * does not: "Shall I send it?" must never approve itself. A no needs no such
+ * care, since a wrong one costs a repeat and a wrong yes sends a message.
+ */
+export function spokenAnswer(heard: string, spoken: string): boolean | null {
+  const phrase = normalize(heard).join(' ');
+  if (NO.has(phrase)) return false;
+  return YES.has(phrase) && !isEcho(heard, spoken) ? true : null;
+}

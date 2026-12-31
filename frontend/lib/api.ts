@@ -142,6 +142,28 @@ const refreshSession = cache(async (realm: Realm): Promise<string | undefined> =
   return result.data.accessToken;
 });
 
+/**
+ * Call with a token the caller holds, for a paired browser on the Vasu site.
+ * A device token does not expire and has nothing to refresh.
+ */
+export async function apiWithToken<T>(
+  token: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<ApiResult<T>> {
+  try {
+    const response = await fetch(`${API_BASE}${path}`, {
+      method: init.method ?? 'GET',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+      cache: 'no-store',
+    });
+    return await parse<T>(response);
+  } catch {
+    return networkError();
+  }
+}
+
 export async function login(
   realm: Realm,
   email: string,
