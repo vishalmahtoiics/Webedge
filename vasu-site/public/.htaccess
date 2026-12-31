@@ -1,5 +1,6 @@
 Options -Indexes
 DirectoryIndex index.php index.html
+AddType application/vnd.android.package-archive .apk
 # The host puts its own welcome page here when the subdomain is made.
 RedirectMatch 404 ^/default\.php$
 <IfModule mod_rewrite.c>
