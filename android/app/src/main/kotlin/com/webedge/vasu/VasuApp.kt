@@ -1,0 +1,168 @@
+package com.webedge.vasu
+
+import android.Manifest
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import com.webedge.vasu.data.Api
+import com.webedge.vasu.data.DeviceInfo
+import com.webedge.vasu.data.KeystoreVault
+import com.webedge.vasu.data.Link
+import com.webedge.vasu.data.LiveSocket
+import com.webedge.vasu.data.Vault
+import com.webedge.vasu.device.AndroidActions
+import com.webedge.vasu.device.accessList
+import com.webedge.vasu.voice.AndroidVoices
+import com.webedge.vasu.voice.DeviceRecognizer
+import com.webedge.vasu.voice.Microphone
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/** Holds the one session, which outlives any screen: a conversation carries on while another app is open. */
+class VasuApp : Application(), Host, DefaultLifecycleObserver {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val prefs by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    private val http by lazy { OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(100, TimeUnit.SECONDS).build() }
+    val vault: Vault by lazy { KeystoreVault(this) }
+    val api by lazy { Api(http) }
+
+    private lateinit var socket: LiveSocket
+    lateinit var session: Session
+        private set
+
+    var visible = false
+        private set
+    private var resting: Job? = null
+
+    override fun onCreate() {
+        super<Application>.onCreate()
+        Notices.createChannels(this)
+        session = Session(
+            scope = scope,
+            host = this,
+            api = api,
+            voices = AndroidVoices(this) { session.notify(it) },
+            recognizer = DeviceRecognizer(this),
+            microphone = Microphone::frames,
+            actions = AndroidActions(this) { visible },
+            live = { events -> LiveSocket(http, scope, events).also { socket = it } },
+        )
+        vault.load()?.let(session::attach)
+        ProcessLifecycleOwner.get().lifecycle.addObserver(this)
+        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { socket.retryNow() }
+                }
+            },
+        )
+        followSession()
+    }
+
+    private fun followSession() {
+        // While the microphone is in use there is always a notification saying so, with a way to stop it.
+        scope.launch {
+            session.state.map { ListeningService.wanted(it) }.distinctUntilChanged().collect { shown ->
+                val service = Intent(this@VasuApp, ListeningService::class.java)
+                if (!shown) stopService(service)
+                else try {
+                    ContextCompat.startForegroundService(this@VasuApp, service)
+                } catch (_: IllegalStateException) {
+                    // Android refuses this from the background; then the microphone would go silent there too.
+                    session.endVoice()
+                    session.notify("Open ${session.state.value.config.assistantName} first, then start listening.")
+                }
+            }
+        }
+        scope.launch {
+            session.state.map { it.confirm }.distinctUntilChanged().collect { confirm ->
+                if (confirm != null && !visible) Notices.askApproval(this@VasuApp, confirm) else Notices.clearApproval(this@VasuApp)
+            }
+        }
+        // The token is no use once the panel has removed the device.
+        scope.launch {
+            session.state.map { it.paired }.distinctUntilChanged().collect { paired -> if (!paired && vault.load() != null) vault.clear() }
+        }
+    }
+
+    suspend fun pair(server: String, code: String, name: String) {
+        val link = api.pair(server, code, deviceInfo(name))
+        vault.save(link)
+        session.attach(link)
+    }
+
+    /** Removes this device in the panel when it can be reached, and forgets the token either way. */
+    suspend fun unpair() {
+        val link: Link? = vault.load()
+        runCatching { link?.let { api.revokeDevice(it, it.deviceId) } }
+        vault.clear()
+        session.detach()
+    }
+
+    private fun deviceInfo(name: String) = DeviceInfo(
+        name = name.trim().take(80).ifEmpty { Build.MODEL },
+        model = "${Build.MANUFACTURER} ${Build.MODEL}".take(80),
+        formFactor = if (resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone",
+        osVersion = Build.VERSION.RELEASE,
+        appVersion = BuildConfig.VERSION_NAME,
+    )
+
+    var acceptRemote: Boolean
+        get() = prefs.getBoolean("remote", false)
+        set(value) = prefs.edit { putBoolean("remote", value) }
+
+    // ── In and out of sight ──
+
+    override fun onStart(owner: LifecycleOwner) {
+        visible = true
+        resting?.cancel()
+        session.reconnect()
+        // Access may have changed in Android's settings meanwhile.
+        session.sendHello()
+        Notices.clearApproval(this)
+    }
+
+    override fun onStop(owner: LifecycleOwner) {
+        visible = false
+        if (acceptRemote) return
+        resting = scope.launch {
+            while (true) {
+                delay(60_000)
+                session.rest()
+            }
+        }
+    }
+
+    // ── Host ──
+
+    override fun mayListen() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun otherSoundPlaying(): Boolean = getSystemService(AudioManager::class.java).activePlaybackConfigurations.any {
+        it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA || it.audioAttributes.usage == AudioAttributes.USAGE_GAME
+    }
+
+    override fun permissions(): Map<String, Boolean> = accessList(this).associate { it.key to it.granted(this) }
+
+    override fun hello() = Build.VERSION.RELEASE to BuildConfig.VERSION_NAME
+
+    override fun allowRemote() = acceptRemote
+}

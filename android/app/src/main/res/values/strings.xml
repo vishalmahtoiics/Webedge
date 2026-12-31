@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vasu</string>
+    <string name="accessibility_label">Vasu screen control</string>
+    <string name="accessibility_description">Lets Vasu open apps while another app is on screen, go back or home, scroll, read the screen, and press a button for you. It acts only when you ask. Reading the screen, pressing buttons and sending messages ask you first. What it reads is sent to your WebEdge Panel and its AI provider to answer you, and is not saved in your history.</string>
+    <string name="notification_label">Vasu notification reading</string>
+</resources>
