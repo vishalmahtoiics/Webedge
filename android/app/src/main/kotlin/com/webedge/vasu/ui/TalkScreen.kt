@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.webedge.vasu.voice.WAKE_PHRASES
 import com.webedge.vasu.Phase
 import com.webedge.vasu.UiState
 import com.webedge.vasu.data.Connection
@@ -85,11 +86,11 @@ private fun Presence(state: UiState, level: () -> Float, actions: Actions, modif
 ) {
     Status(state)
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Orb(
-            state.phase, level,
-            Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true)
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Interrupt", enabled = state.phase == Phase.SPEAKING) { actions.interrupt() },
-        )
+        // Its square can be wider than this half of the screen, and would then take the taps meant for the menu beside it.
+        val tap = if (state.phase != Phase.SPEAKING) Modifier else Modifier
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Interrupt") { actions.interrupt() }
+        Orb(state.phase, level, Modifier.fillMaxHeight().aspectRatio(1f, matchHeightConstraintsFirst = true))
+        Box(Modifier.matchParentSize().then(tap))
     }
     val confirm = state.confirm
     if (confirm != null) {
@@ -127,7 +128,8 @@ private fun caption(state: UiState): String = when {
     state.voiceOn && state.nameNeeded -> "Something else is playing"
     state.phase == Phase.LISTENING -> "Just talk, there is nothing to press"
     state.connection == Connection.ONLINE && state.config.enabled && !state.config.ready -> "Add an AI key in your WebEdge Panel, under AI Assistant"
-    state.waiting -> "Say “${state.config.assistantName}” or tap the microphone. Until then it hears only the name, and nothing is saved or sent."
+    state.waiting -> "Say “${WAKE_PHRASES[0]}” or “${WAKE_PHRASES[1]}”, or tap the microphone. Until then nothing is saved or sent." +
+        if (state.knowsOwner) "" else " Anyone can wake it until you teach it your voice in Settings."
     state.connection == Connection.ONLINE && state.config.enabled -> "Tap the microphone and we'll talk"
     else -> ""
 }

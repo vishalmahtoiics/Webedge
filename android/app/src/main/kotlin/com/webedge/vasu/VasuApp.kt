@@ -26,6 +26,8 @@ import com.webedge.vasu.device.accessList
 import com.webedge.vasu.voice.AndroidVoices
 import com.webedge.vasu.voice.DeviceRecognizer
 import com.webedge.vasu.voice.Microphone
+import com.webedge.vasu.voice.VoicePrint
+import com.webedge.vasu.voice.VoicePrintFile
 import com.webedge.vasu.voice.WakeWord
 import com.webedge.vasu.voice.Wakes
 import kotlinx.coroutines.CoroutineScope
@@ -68,7 +70,7 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
             recognizer = DeviceRecognizer(this),
             microphone = Microphone::frames,
             actions = AndroidActions(this) { visible },
-            wakeWord = { WakeWord.listen(this) { wakes } },
+            wakeWord = { WakeWord.listen(this, { wakes }) { voicePrint } },
             live = { events -> LiveHttp(http, scope, events).also { connection = it } },
         )
         vault.load()?.let(session::attach)
@@ -143,6 +145,24 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
             session.refresh()
         }
 
+    private val voicePrints by lazy { VoicePrintFile(this) }
+
+    /** The voice that may wake it; null means any. */
+    var voicePrint: VoicePrint?
+        get() = voicePrints.print
+        set(value) {
+            voicePrints.save(value)
+            session.refresh()
+        }
+
+    /** The microphone is being used to learn a voice, so nothing else may have it. */
+    var teaching = false
+        set(value) {
+            field = value
+            if (value) session.endVoice()
+            session.refresh()
+        }
+
     /** Read for every sound, from another thread. */
     @Volatile
     private var wakesNow: Wakes? = null
@@ -187,7 +207,9 @@ class VasuApp : Application(), Host, DefaultLifecycleObserver {
 
     override fun mayListen() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    override fun mayWait() = wakeByName && (visible || ListeningService.running)
+    override fun knowsOwner() = voicePrint != null
+
+    override fun mayWait() = wakeByName && !teaching && (visible || ListeningService.running)
 
     override fun otherSoundPlaying(): Boolean = getSystemService(AudioManager::class.java).activePlaybackConfigurations.any {
         it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA || it.audioAttributes.usage == AudioAttributes.USAGE_GAME

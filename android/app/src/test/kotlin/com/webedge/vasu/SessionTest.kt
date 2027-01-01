@@ -59,6 +59,7 @@ class SessionTest {
             host = object : Host {
                 override fun mayListen() = true
                 override fun mayWait() = mayWait
+                override fun knowsOwner() = false
                 override fun otherSoundPlaying() = music
                 override fun permissions() = mapOf("microphone" to true)
                 override fun hello() = "16" to "1.0"

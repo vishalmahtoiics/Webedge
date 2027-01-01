@@ -101,7 +101,7 @@ class ScreensTest {
     }
     @Test fun talkWaiting() {
         talk("talk-waiting", base.copy(waiting = true))
-        compose.onNodeWithText("Say “Vasu” or tap the microphone", substring = true).assertExists()
+        compose.onNodeWithText("Say “Vasu suno” or “Hey Vasu”", substring = true).assertExists()
     }
     @Test fun talkOffline() {
         talk("talk-offline", base.copy(connection = Connection.OFFLINE))
@@ -168,11 +168,18 @@ class ScreensTest {
         show("settings", base, Tab.SETTINGS) {
             SettingsContent(
                 base, accessList(context).mapIndexed { i, a -> AccessRow(a, i < 2) }, listOf(Memory("m", "Prefers tea to coffee.")), true, "https://panel.example.com",
-                VoiceSettings(true, Wakes.NORMALLY, true, listOf(DeviceVoice("hid", true, "Male 1", true), DeviceVoice("hia", true, "Female 1", false), DeviceVoice("end", false, "Male 1, needs internet", true)), setOf("hid")),
-                {}, {}, { _, v -> heard += "voice:${v?.name}" }, { heard += "sample:${it.name}" }, {},
+                VoiceSettings(true, Wakes.NORMALLY, true, true, listOf(DeviceVoice("hid", true, "Male 1", true), DeviceVoice("hia", true, "Female 1", false), DeviceVoice("end", false, "Male 1, needs internet", true)), setOf("hid")),
+                {}, {}, {}, {}, { _, v -> heard += "voice:${v?.name}" }, { heard += "sample:${it.name}" }, {},
                 {}, {}, {}, {}, {}, {}, {},
             )
         }
+    }
+
+    @Test fun teachVoice() {
+        compose.setContent { VasuTheme { com.webedge.vasu.ui.LessonDialog(com.webedge.vasu.voice.Lesson(4, com.webedge.vasu.voice.Lesson.Problem.NOTHING_HEARD), false) {} } }
+        compose.onNodeWithText("Say “Hey Vasu”").assertExists()
+        compose.onNodeWithText("4 of 6 heard").assertExists()
+        compose.onNodeWithText("Say “Hey Vasu”").captureRoboImage("build/screens/teach.png")
     }
 
     @Test @Config(qualifiers = PHONE) fun pair() {

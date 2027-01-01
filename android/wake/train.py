@@ -1,5 +1,5 @@
 import numpy as np,pickle,time,sys
-W=8; iso=pickle.load(open('iso.pkl','rb'))['iso_tr']; iso_tr=iso[len(iso)//12:]; iso_te=iso[:len(iso)//12]; rng=np.random.RandomState(0); g2=np.random.default_rng(0)
+W=10; PH=pickle.load(open('phrf.pkl','rb')); iso=pickle.load(open('iso.pkl','rb'))['iso_tr']; iso_tr=iso[len(iso)//12:]; iso_te=iso[:len(iso)//12]; rng=np.random.RandomState(0); g2=np.random.default_rng(0)
 R=pickle.load(open('real.pkl','rb')); S=pickle.load(open('syn.pkl','rb')); U=pickle.load(open('ur.pkl','rb'))
 def win(L): # all windows, float16
     return np.concatenate([np.lib.stride_tricks.sliding_window_view(e,(W,96))[:,0].reshape(-1,W*96) for e in L if len(e)>=W])
@@ -8,10 +8,9 @@ if not final: # the left-out Hindi voice must be absent here too, or the network
     import random
     near_n=len(iso)//2; o=list(range(near_n)); random.Random(1).shuffle(o); o=[x for i in range(16) for x in o[i::16]]; keep=[e for i,e in enumerate(iso) if o[i//2]>=1320]
     iso_tr=keep[len(keep)//12:]; iso_te=keep[:len(keep)//12]
-P=np.concatenate(S['pos_tr']+S['pos_extra'] if not final else S['pos_tr']+S['pos_extra'])
-if not final: P=np.concatenate(S['pos_tr'])
-N=[win(R[k]) for k in ('fl_tr','fl_tr2','sc_tr','bg')]+[win(S['neg_tr']+(pickle.load(open('extra.pkl','rb'))['neg_extra'] if final else [])),win(U['ur_tr']),win(iso_tr)]
-wt=[1,1,.8,.3,1.2,1,2.5]; print(P.shape,[n.shape for n in N])
+P=np.concatenate(PH['pos_tr']+(PH['pos_extra'] if final else []))
+N=[win(R[k]) for k in ('fl_tr','fl_tr2','sc_tr','bg')]+[win(S['neg_tr']+(pickle.load(open('extra.pkl','rb'))['neg_extra'] if final else [])),win(U['ur_tr']),win(iso_tr),win(PH['near_tr']+(PH['near_extra'] if final else []))]
+wt=[1,1,.8,.3,1.2,1,2,3]; print(P.shape,[n.shape for n in N])
 mu=N[0][::50].astype('f').mean(0); sd=N[0][::50].astype('f').std(0)+1e-3
 H=128
 def init(a,b): return (rng.randn(a,b)*np.sqrt(2/a)).astype('f')
@@ -51,11 +50,12 @@ def fires(z,th,k): # events in a stream with a rest
         if s>=k and r==0: n+=1;r=12
     return n
 near=[score(np.lib.stride_tricks.sliding_window_view(e,(W,96))[:,0].reshape(-1,W*96)) for e in iso_te]
+near2={k:[score(np.lib.stride_tricks.sliding_window_view(e,(W,96))[:,0].reshape(-1,W*96)) for e in PH[k]] for k in ('near_te','name_te')}
 lg=lambda p:np.log(p/(1-p))
 test={k:[score(np.lib.stride_tricks.sliding_window_view(e,(W,96))[:,0].reshape(-1,W*96)) for e in L if len(e)>=W] for k,L in (('fl_te',R['fl_te']),('sc_te',R['sc_te']),('ur_te',U['ur_te']),('neg_te',S['neg_te']))}
-pt={k:[score(x) for x in S[k]] for k in ('pos_te_en','pos_te_hi','pos_extra')}
+pt={k:[score(x) for x in PH[k]] for k in ('pos_te_en','pos_te_hi','pos_extra')}
 for k in (1,2):
     for p in (.2,.35,.5,.65,.8,.9,.95):
         th=lg(p); r={a:round(float(np.mean([fires(z,th,k)>0 for z in L])),3) for a,L in pt.items()}
         f={a:round(sum(fires(z,th,k) for z in L)/(sum(map(len,L))*.08/3600),2) for a,L in test.items()}
-        print(k,p,'near',round(float(np.mean([fires(z,lg(p),k)>0 for z in near])),3),r,'per hour',f)
+        print(k,p,'near',round(float(np.mean([fires(z,lg(p),k)>0 for z in near])),3),{a:round(float(np.mean([fires(z,lg(p),k)>0 for z in L])),3) for a,L in near2.items()},r,'per hour',f)

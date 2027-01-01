@@ -45,9 +45,17 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.webedge.vasu.UiState
 import com.webedge.vasu.VasuApp
 import com.webedge.vasu.voice.DeviceVoice
+import com.webedge.vasu.voice.Lesson
+import com.webedge.vasu.voice.Teacher
+import com.webedge.vasu.voice.WAKE_PHRASES
 import com.webedge.vasu.voice.Wakes
 import com.webedge.vasu.voice.wakes
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.catch
 import android.content.Intent
 import android.speech.tts.TextToSpeech
 import kotlinx.coroutines.Job
@@ -66,7 +74,7 @@ private const val SAMPLE_HINDI = "नमस्ते, मैं वासु ह
 private const val SAMPLE_ENGLISH = "Hi, I'm Vasu. So, what are we doing today?"
 
 /** `voices` is null until the device has listed them. `canWake` is false when the assistant has another name. */
-data class VoiceSettings(val wake: Boolean, val wakes: Wakes, val canWake: Boolean, val voices: List<DeviceVoice>?, val chosen: Set<String>)
+data class VoiceSettings(val wake: Boolean, val wakes: Wakes, val canWake: Boolean, val knowsOwner: Boolean, val voices: List<DeviceVoice>?, val chosen: Set<String>)
 
 /** An access and whether it is allowed right now. */
 data class AccessRow(val access: Access, val granted: Boolean)
@@ -85,6 +93,7 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
     var memories by remember { mutableStateOf<List<Memory>>(emptyList()) }
     var refused by remember { mutableStateOf(emptySet<String>()) }
     var asked by remember { mutableStateOf<Access?>(null) }
+    var teaching by remember { mutableStateOf(false) }
     var unpairing by remember { mutableStateOf(false) }
 
     // The switches are in Android's own settings, so look again on the way back from there.
@@ -123,9 +132,11 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
 
     SettingsContent(
         state, rows, memories, remote, app.vault.load()?.server.orEmpty(),
-        VoiceSettings(wake, easily, wakes(state.config.names), voices, chosen),
+        VoiceSettings(wake, easily, wakes(state.config.names), state.knowsOwner, voices, chosen),
         onWake = { wake = it; app.wakeByName = it },
         onWakes = { easily = it; app.wakes = it },
+        onTeach = { if (app.mayListen()) teaching = true else app.session.notify("Allow the microphone first, under Access.") },
+        onForgetVoice = { app.voicePrint = null },
         onVoice = { hindi, voice ->
             app.chooseVoice(hindi, voice?.name)
             chosen = setOfNotNull(app.chosenVoice(true), app.chosenVoice(false))
@@ -156,6 +167,7 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
         onForget = { act { app.api.forget(app.vault.load() ?: return@act, it.id); loadMemories() } },
         onUnpair = { unpairing = true },
     )
+    if (teaching) TeachVoice(app) { teaching = false }
     if (unpairing) DeleteDialog(
         "Disconnect this device?", "It is removed from your WebEdge Panel and has to be paired again. Your history stays in WebEdge.",
         { unpairing = false }, action = "Disconnect",
@@ -163,9 +175,57 @@ fun SettingsScreen(app: VasuApp, state: UiState) {
 }
 
 @Composable
+private fun TeachVoice(app: VasuApp, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var lesson by remember { mutableStateOf(Lesson(0)) }
+    var failed by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        app.teaching = true
+        onDispose { app.teaching = false }
+    }
+    LifecycleResumeEffect(Unit) {
+        // Android silences the microphone behind another app, so it starts over from there.
+        onPauseOrDispose { if (lesson.print == null) onClose() }
+    }
+    LaunchedEffect(Unit) {
+        // The wait for the name lets go of the microphone first.
+        delay(400)
+        Teacher.lessons(context.applicationContext).catch { failed = true }.collect {
+            lesson = it
+            it.print?.let { print -> app.voicePrint = print }
+        }
+    }
+    LessonDialog(lesson, failed, onClose)
+}
+
+@Composable
+fun LessonDialog(lesson: Lesson, failed: Boolean, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = {},
+    title = { Text(if (lesson.print != null) "It knows your voice" else "Say “${lesson.phrase}”") },
+    text = {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (failed) Text("The microphone is not available. Close other apps that use it and try again.", color = Hue.coral)
+            else if (lesson.print != null) Text("From now on, “${WAKE_PHRASES[0]}” and “${WAKE_PHRASES[1]}” wake it only in your voice.")
+            else {
+                Text(if (lesson.fromFurtherAway) "This time from a few steps away, in your normal voice." else "In your normal voice, then wait for the count to go up. Only you should speak.")
+                LinearProgressIndicator({ lesson.heard / Lesson.TIMES.toFloat() }, Modifier.fillMaxWidth(), color = Hue.teal, trackColor = Hue.line)
+                Muted("${lesson.heard} of ${Lesson.TIMES} heard")
+                when (lesson.problem) {
+                    Lesson.Problem.NOTHING_HEARD -> Text("I did not catch it. Say it a little louder and clearer.", color = Hue.warm)
+                    Lesson.Problem.SOUNDED_DIFFERENT -> Text("One of them sounded like someone else, so say it once more.", color = Hue.warm)
+                    null -> Unit
+                }
+            }
+        }
+    },
+    confirmButton = { TextButton(onClose) { Text(if (lesson.print != null) "Done" else "Cancel") } },
+    containerColor = Hue.raised,
+)
+
+@Composable
 fun SettingsContent(
     state: UiState, access: List<AccessRow>, memories: List<Memory>, remote: Boolean, server: String,
-    voice: VoiceSettings, onWake: (Boolean) -> Unit, onWakes: (Wakes) -> Unit, onVoice: (hindi: Boolean, DeviceVoice?) -> Unit, onSample: (DeviceVoice) -> Unit, onMoreVoices: () -> Unit,
+    voice: VoiceSettings, onWake: (Boolean) -> Unit, onWakes: (Wakes) -> Unit, onTeach: () -> Unit, onForgetVoice: () -> Unit, onVoice: (hindi: Boolean, DeviceVoice?) -> Unit, onSample: (DeviceVoice) -> Unit, onMoreVoices: () -> Unit,
     onPersona: (Persona) -> Unit, onName: (String) -> Unit, onAllow: (Access) -> Unit, onAppInfo: () -> Unit,
     onRemote: (Boolean) -> Unit, onForget: (Memory) -> Unit, onUnpair: () -> Unit,
 ) = Column(
@@ -198,16 +258,26 @@ fun SettingsContent(
         }
     }
 
-    val assistant = state.config.assistantName
-    if (voice.canWake) Section("Wake on “$assistant”") {
+    if (voice.canWake) Section("Wake it by voice") {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Start talking when I say “$assistant”", style = MaterialTheme.typography.titleMedium)
-                Muted("Also behind other apps and with the screen off. The microphone stays on for this, which uses some battery. The name is recognized on this device, and until you say it nothing is saved or sent. After a restart, open the app once.")
+                Text("Start talking when I say “${WAKE_PHRASES[0]}” or “${WAKE_PHRASES[1]}”", style = MaterialTheme.typography.titleMedium)
+                Muted("Also behind other apps and with the screen off. The microphone stays on for this, which uses some battery. The words are recognized on this device, and until you say them nothing is saved or sent. After a restart, open the app once.")
             }
             Switch(voice.wake, onWake)
         }
         if (voice.wake) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Only my voice", style = MaterialTheme.typography.titleMedium)
+                    Muted(
+                        if (voice.knowsOwner) "On. Other people saying it do not wake it. Someone who sounds very much like you, or a recording of you, still could, so it is not a lock."
+                        else "Off: anyone can wake it. Teach it your voice by saying the two phrases ${Lesson.TIMES} times in all. Your voice stays on this device.",
+                    )
+                }
+                if (voice.knowsOwner) TextButton(onForgetVoice) { Text("Forget") }
+                OutlinedButton(onTeach) { Text(if (voice.knowsOwner) "Teach again" else "Teach my voice") }
+            }
             Muted("How easily it wakes. Choose Easily if it misses you, Strictly if it wakes when nobody called.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Wakes.entries.forEach { w -> FilterChip(w == voice.wakes, { onWakes(w) }, { Text(w.label) }) }

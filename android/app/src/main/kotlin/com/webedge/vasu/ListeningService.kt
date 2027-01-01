@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import com.webedge.vasu.voice.WAKE_PHRASES
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -149,8 +150,8 @@ object Notices {
             if (nearby.paused) addAction(0, "Resume", act(context, NotificationActions.RESUME))
             else addAction(0, "Pause", act(context, NotificationActions.PAUSE))
         } else if (state.waiting) {
-            setContentTitle("Say “$name”")
-            setContentText("The microphone is on only to hear the name. Nothing is saved or sent.")
+            setContentTitle("Say “${WAKE_PHRASES[0]}” or “${WAKE_PHRASES[1]}”")
+            setContentText("The microphone is on only to hear that. Nothing is saved or sent.")
             addAction(0, "Turn off", act(context, NotificationActions.WAKE_OFF))
             return@apply
         } else {

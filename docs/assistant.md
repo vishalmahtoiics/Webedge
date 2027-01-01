@@ -50,26 +50,33 @@ listening, shows it on screen and in a notification, and stops when the
 connection drops. It cannot use any tool. Audio is never stored; text is, until
 it is deleted. A pause closes the line to the speech service.
 
-## Waking on the name
+## Waking on “Vasu suno” and “Hey Vasu”
 
-While the app waits, `voice/WakeWord.kt` listens for one word, "Vasu", on the
-device. Nothing it hears is recognized as text, kept or sent, and it needs no
+While the app waits, `voice/WakeWord.kt` listens for the two phrases on the
+device; the name alone does nothing. Nothing it hears is recognized as text, kept or sent, and it needs no
 key. A notification says the microphone is on for this and has a button that
 turns it off; so does Settings. It works behind other apps and with the screen
 off, because the app starts the wait while it is on screen and holds a
 microphone service from then on. Android does not let an app start that from
 the background, so after a restart the app has to be opened once.
 
+Settings can teach it the owner's voice: they say the phrases six times, and
+`voice/VoicePrint.kt` keeps 192 numbers made from them in a private file that is
+not backed up or sent. From then on a phrase wakes it only when the voice matches.
+Until it is taught, anyone can wake it. It is a convenience and not a lock: a
+similar voice or a recording can pass, so calls and messages still ask first.
+
 It does not wait during a nearby conversation, while the assistant speaks, or
-when the assistant has another name in the panel: the model knows only this one.
+when the assistant has another name in the panel: the model knows only “Vasu”.
 Called by name, a conversation ends after 30 quiet seconds and the wait resumes.
 
-Three small models in `assets/wake/`:
+Four models in `assets/wake/`:
 
 | Model | From |
 |---|---|
 | `melspectrogram`, `embedding` | [openWakeWord](https://github.com/dscripka/openWakeWord) 0.5.1, Apache-2.0, after Google's speech_embedding |
 | `vasu` | Trained here with `android/wake/`; its README says how, and how well it does |
+| `voice` | 3D-Speaker's CAM++, Apache-2.0 |
 
 ## What Android does not allow
 

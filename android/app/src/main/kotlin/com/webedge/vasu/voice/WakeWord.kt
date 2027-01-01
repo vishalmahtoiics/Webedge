@@ -10,23 +10,37 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import java.nio.FloatBuffer
+import kotlin.math.max
+import kotlin.math.min
 
-/** How sure it must be that it heard the name. Measured on recordings the model had not seen; see android/wake. */
-enum class Wakes(val label: String, val sure: Float) { EASILY("Easily", 0.35f), NORMALLY("Normally", 0.5f), STRICTLY("Strictly", 0.8f) }
+/**
+ * How sure it must be that it heard a phrase (`sure`), and that the voice was
+ * the owner's (`alike`). Measured on recordings the models had not seen; see android/wake.
+ */
+enum class Wakes(val label: String, val sure: Float, val alike: Float) {
+    EASILY("Easily", 0.35f, 0.38f), NORMALLY("Normally", 0.5f, 0.44f), STRICTLY("Strictly", 0.8f, 0.52f);
 
-/** The names the wake model knows. It was trained on this one word, so another name cannot wake it. */
+    /** Somebody who is always heard faintly gets a lower bar: their voice has to match as well. */
+    fun sureFor(print: VoicePrint?): Float = if (print == null || this == STRICTLY) sure else min(sure, max(0.2f, print.sure))
+}
+
+/** What wakes it. The name alone does not. */
+val WAKE_PHRASES = listOf("Vasu suno", "Hey Vasu")
+
+/** The names the wake model knows. It was trained on "Vasu", so another name cannot wake it. */
 fun wakes(names: List<String>): Boolean = mentions(names.joinToString(" "), listOf("Vasu", "वासु"))
 
 /**
- * Hears one word, "Vasu", in a stream of 16 kHz sound, on the device alone.
+ * Hears "Vasu suno" and "Hey Vasu" in a stream of 16 kHz sound, on the device alone.
  *
  * Sound becomes a mel spectrogram, that becomes speech features (both by
  * openWakeWord's Apache-2.0 models), and a small network of our own decides
- * whether the last second or so of features was the name. See docs/assistant.md.
+ * whether the last second or so of features was a phrase. `isOwner` is then
+ * given the sound of it, and has the last word. See docs/assistant.md.
  */
-class WakeWord(mel: ByteArray, features: ByteArray, name: ByteArray, private val wakes: () -> Wakes = { Wakes.NORMALLY }) : AutoCloseable {
+class WakeWord(mel: ByteArray, features: ByteArray, phrase: ByteArray, private val sure: () -> Float = { Wakes.NORMALLY.sure }, private val isOwner: (ShortArray) -> Boolean = { true }) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
-    private val sessions = listOf(mel, features, name).map { model ->
+    private val sessions = listOf(mel, features, phrase).map { model ->
         OrtSession.SessionOptions().use { options ->
             // It runs all day: one thread, and no spinning while it waits for the next sound.
             options.setIntraOpNumThreads(1)
@@ -38,6 +52,8 @@ class WakeWord(mel: ByteArray, features: ByteArray, name: ByteArray, private val
 
     private val sound = FloatArray(STEP + OVERLAP)
     private var fresh = 0
+    /** The last two seconds, for the voice. */
+    private val heard = ShortArray(Microphone.RATE * 2)
     private val spectrum = FloatArray(MEL_FRAMES * MEL_BANDS)
     private val recent = FloatArray(WINDOW * FEATURES)
     /** Until this many steps have been heard, the buffers still hold made-up silence. */
@@ -49,19 +65,23 @@ class WakeWord(mel: ByteArray, features: ByteArray, name: ByteArray, private val
     var score = 0f
         private set
 
-    /** Takes the next sound and says whether the name has just been completed. */
+    /** Takes the next sound and says whether a phrase has just been completed. */
     fun hear(samples: ShortArray): Boolean {
-        var heard = false
+        var woken = false
         for (sample in samples) {
             sound[OVERLAP + fresh++] = sample.toFloat()
             if (fresh == STEP) {
-                heard = step() || heard
+                heard.copyInto(heard, 0, STEP)
+                for (i in 0 until STEP) heard[heard.size - STEP + i] = sound[OVERLAP + i].toInt().toShort()
+                woken = step() || woken
                 sound.copyInto(sound, 0, STEP, STEP + OVERLAP)
                 fresh = 0
             }
         }
-        return heard
+        return woken
     }
+
+    fun latest(): ShortArray = heard.copyOf()
 
     private fun step(): Boolean {
         val bands = run(sessions[0], sound, longArrayOf(1, sound.size.toLong()))
@@ -73,10 +93,12 @@ class WakeWord(mel: ByteArray, features: ByteArray, name: ByteArray, private val
             return false
         }
         if (rest > 0) rest--
-        streak = if (score >= wakes().sure) streak + 1 else 0
+        streak = if (score >= sure()) streak + 1 else 0
         if (streak < IN_A_ROW || rest > 0) return false
-        rest = REST
-        return true
+        // The phrase may not be quite over yet, so a voice that does not match gets another look.
+        val owner = isOwner(latest())
+        if (owner || streak >= IN_A_ROW + LOOKS) rest = REST
+        return owner
     }
 
     private fun push(into: FloatArray, new: FloatArray) {
@@ -101,15 +123,32 @@ class WakeWord(mel: ByteArray, features: ByteArray, name: ByteArray, private val
         private const val MEL_FRAMES = 76
         private const val MEL_BANDS = 32
         private const val FEATURES = 96
-        private const val WINDOW = 8
+        private const val WINDOW = 10
         private const val IN_A_ROW = 2
+        private const val LOOKS = 2
         private const val REST = 12
 
-        /** Gives a value each time the name is said, for as long as it is collected. Nothing it hears is kept or sent. */
-        fun listen(context: Context, wakes: () -> Wakes): Flow<Unit> = flow {
+        fun open(context: Context, isOwner: (ShortArray) -> Boolean = { true }, sure: () -> Float): WakeWord {
             fun asset(name: String) = context.assets.open("wake/$name.onnx").use { it.readBytes() }
-            WakeWord(asset("melspectrogram"), asset("embedding"), asset("vasu"), wakes).use { word ->
-                Microphone.frames(MediaRecorder.AudioSource.VOICE_RECOGNITION).collect { if (word.hear(it.samples)) emit(Unit) }
+            return WakeWord(asset("melspectrogram"), asset("embedding"), asset("vasu"), sure, isOwner)
+        }
+
+        /**
+         * Gives a value each time a phrase is said, for as long as it is collected: by the
+         * owner of `print`, or by anyone while there is none. Nothing it hears is kept or sent.
+         */
+        fun listen(context: Context, wakes: () -> Wakes, print: () -> VoicePrint?): Flow<Unit> = flow {
+            val voices = lazy { Voiceprints.open(context) }
+            fun isOwner(said: ShortArray): Boolean {
+                val owner = print() ?: return true
+                return voices.value.of(said)?.let { alike(it, owner.voice) >= wakes().alike } == true
+            }
+            try {
+                open(context, ::isOwner) { wakes().sureFor(print()) }.use { word ->
+                    Microphone.frames(MediaRecorder.AudioSource.VOICE_RECOGNITION).collect { if (word.hear(it.samples)) emit(Unit) }
+                }
+            } finally {
+                if (voices.isInitialized()) voices.value.close()
             }
         }.flowOn(Dispatchers.Default)
     }

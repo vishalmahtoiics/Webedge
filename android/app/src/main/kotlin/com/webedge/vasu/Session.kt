@@ -63,8 +63,10 @@ data class UiState(
     /** A hands-free conversation is on: it listens again after each reply. */
     val voiceOn: Boolean = false,
     val phase: Phase = Phase.IDLE,
-    /** The microphone is on for one thing only: hearing the name. Nothing is recognized, kept or sent. */
+    /** The microphone is on for one thing only: hearing “Vasu suno” or “Hey Vasu”. Nothing is recognized, kept or sent. */
     val waiting: Boolean = false,
+    /** Only the owner's voice wakes it. */
+    val knowsOwner: Boolean = false,
     /** What is being said right now, still changing. */
     val hearing: String = "",
     /** Something else is playing, so only words that begin with the name count. */
@@ -88,6 +90,8 @@ interface Host {
     fun mayListen(): Boolean
     /** The owner wants the name to wake it, and Android would allow the microphone right now. */
     fun mayWait(): Boolean
+    /** It has been taught whose voice may wake it. */
+    fun knowsOwner(): Boolean
     /** Sound from another app is playing. */
     fun otherSoundPlaying(): Boolean
     fun permissions(): Map<String, Boolean>
@@ -245,7 +249,7 @@ class Session(
 
     private fun waitForName() {
         val wait = link != null && s.config.enabled && !s.voiceOn && s.nearby == null && wakes(s.config.names) && host.mayListen() && host.mayWait()
-        if (s.waiting != wait) _state.update { it.copy(waiting = wait) }
+        if (s.waiting != wait || s.knowsOwner != host.knowsOwner()) _state.update { it.copy(waiting = wait, knowsOwner = host.knowsOwner()) }
         // Its own voice says its name too.
         if (!wait || speaker.speaking) return stopWaiting()
         if (waiter?.isActive == true) return
